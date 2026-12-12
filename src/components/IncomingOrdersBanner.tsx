@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, BackendSession, getSession, setSession, wsUrl } from '../lib/backend';
+import { api, BackendSession, getSession, mapBackendOrderToPosOrder, setSession, wsUrl } from '../lib/backend';
 import { playKotAlert, playOrderAlert, sendPushNotification } from '../lib/alerts';
 import { buildKot } from '../lib/escpos';
 import { isPrinterReady, printBytes } from '../lib/printer';
@@ -73,11 +73,15 @@ export function IncomingOrdersBanner({
           total: Number(o.total) || 0,
           source: o.source || 'WEB',
           table: o.table_label || null,
-          payment_method: o.table_label
-            ? 'DINE_IN'
-            : Array.isArray(o.payments) && o.payments.length > 0
-            ? 'UPI'
-            : 'COD',
+          payment_method:
+            o.payment_method ||
+            (o.table_label
+              ? 'DINE_IN'
+              : Array.isArray(o.payments) && o.payments.length > 0
+              ? 'UPI'
+              : 'COD'),
+          delivery_address: o.delivery_address || '',
+          upi_ref: o.upi_ref || '',
           items: (o.items || []).map((i: any) => ({ name: i.name, qty: i.qty })),
         }));
         const newlyArrived = initialized ? mapped.filter((m) => !knownIds.has(m.id)) : [];
@@ -127,7 +131,12 @@ export function IncomingOrdersBanner({
             `order-${data.id}`
           );
         }
-        if (event === 'order.accepted' || (event === 'order.updated' && data.status !== 'PENDING_ACCEPT')) {
+        if (event === 'order.accepted') {
+          setList((l) => l.filter((x) => x.id !== data.id));
+          if (data?.id && Array.isArray(data.items)) {
+            cbRef.current.onAcceptOrder(mapBackendOrderToPosOrder(data));
+          }
+        } else if (event === 'order.updated' && data.status !== 'PENDING_ACCEPT') {
           setList((l) => l.filter((x) => x.id !== data.id));
         }
         if (event === 'kds.ready') {
@@ -176,89 +185,17 @@ export function IncomingOrdersBanner({
   const accept = async (inc: Incoming) => {
     try {
       const r = await api(`/orders/${inc.id}/accept`, { method: 'POST' });
-      const now = new Date().toISOString();
-      const lines = (r.items || []).map((i: any) => ({
-        id: i.id,
-        menuItemId: i.menu_item_id || i.id,
-        nameSnapshot: i.name + (i.variant ? ` (${i.variant})` : ''),
-        basePriceCentsSnapshot: Math.round(i.unit_price * 100),
-        quantity: i.qty,
-        selectedModifiers: (i.addons || []).map((a: string) => ({
-          groupId: 'addon',
-          groupName: 'Addon',
-          optionId: a,
-          optionName: a,
-          priceDeltaCents: 0,
-        })),
-        unitPriceCentsSnapshot: Math.round(i.unit_price * 100),
-        taxRatePercentSnapshot: i.tax_rate,
-        lineTotalCents: Math.round(i.unit_price * 100) * i.qty,
-        station: 'grill' as const,
-        addedAt: now,
-        sent: true,
-        sentAt: now,
-        bumpedAt: null,
-        voided: false,
-        voidReason: null,
-        voidedAt: null,
-        lineNote: '',
-        lineDiscountType: 'none' as const,
-        lineDiscountKind: null,
-        lineDiscountValue: 0,
-        lineDiscountLabel: null,
-        lineDiscountRuleId: null,
-        lineDiscountCents: 0,
-        compReason: null,
-        approvedBy: null,
-      }));
-      const order: Order = {
-        id: r.id,
-        orderNumber: `${inc.source === 'WHATSAPP' ? 'WA' : 'WEB'}-${String(r.id).slice(0, 6).toUpperCase()}`,
-        type: inc.table ? 'dine_in' : 'takeaway',
-        tableNumber: inc.table ? Number(inc.table) || null : null,
-        guestCount: 1,
-        customerId: null,
-        customerName: r.customer_name || null,
-        customerPhone: r.customer_phone || null,
-        operatorId: 'web',
-        operatorName: inc.source,
-        serviceStatus: 'sent',
-        paymentStatus: r.payments?.length ? 'paid' : 'unpaid',
-        lines,
-        orderDiscounts: [],
-        subtotalCents: Math.round((r.subtotal || 0) * 100),
-        lineDiscountCents: 0,
-        compCents: 0,
-        happyHourCents: 0,
-        orderDiscountCents: 0,
-        discountCents: Math.round((r.discount_amount || 0) * 100),
-        serviceChargeCents: 0,
-        taxCents: Math.round((r.tax_amount || 0) * 100),
-        totalDueCents: Math.round((r.total || 0) * 100),
-        amountPaidCents: r.payments?.length ? Math.round((r.total || 0) * 100) : 0,
-        refundedAmountCents: 0,
-        payments: (r.payments || []).map((p: any, idx: number) => ({
-          id: `pay-${idx}`,
-          timestamp: now,
-          shiftId: null,
-          method: p.mode === 'CASH' ? 'cash' : 'card_demo',
-          amountCents: Math.round(p.amount * 100),
-          operatorId: 'web',
-          operatorName: inc.source,
-        })),
-        refunds: [],
-        openedAt: r.created_at || now,
-        sentAt: now,
-        closedAt: null,
-        shiftId: null,
-        prepNote: '',
-        internalNote: '',
-        reservationId: null,
-        timeline: [{ timestamp: now, description: `Accepted ${inc.source} order`, operatorName: 'POS' }],
-      };
+      const order = mapBackendOrderToPosOrder({
+        ...r,
+        source: r.source || inc.source,
+        table_label: r.table_label ?? inc.table,
+        payment_method: r.payment_method || inc.payment_method,
+        delivery_address: r.delivery_address || inc.delivery_address,
+        upi_ref: r.upi_ref || inc.upi_ref,
+      });
       cbRef.current.onAcceptOrder(order);
       if (isPrinterReady() && r.kot) {
-        printBytes(buildKot(order, lines, settings, r.kot.kot_no)).catch(() => undefined);
+        printBytes(buildKot(order, order.lines, settings, r.kot.kot_no)).catch(() => undefined);
       }
       cbRef.current.onShowToast(`${inc.source} order accepted & KOT sent`, 'success');
       setList((l) => l.filter((x) => x.id !== inc.id));

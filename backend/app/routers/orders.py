@@ -62,10 +62,14 @@ def _serialize(o: Order) -> dict:
             "table_label": o.table.label if getattr(o, "table", None) else None,
             "order_type": o.order_type, "source": o.source, "status": o.status, "bill_no": o.bill_no,
             "customer_name": o.customer_name, "customer_phone": o.customer_phone,
+            "payment_method": getattr(o, "payment_method", "") or ("DINE_IN" if o.table_id else ("UPI" if o.payments else "COD")),
+            "delivery_address": getattr(o, "delivery_address", "") or "",
+            "upi_ref": getattr(o, "upi_ref", "") or "",
             "subtotal": float(o.subtotal), "discount_amount": float(o.discount_amount),
             "tax_amount": float(o.tax_amount), "total": float(o.total), "payments": o.payments,
             "created_at": o.created_at,
-            "items": [{"id": str(i.id), "name": i.name, "variant": i.variant, "addons": i.addons,
+            "items": [{"id": str(i.id), "menu_item_id": str(i.menu_item_id) if i.menu_item_id else None,
+                       "name": i.name, "variant": i.variant, "addons": i.addons,
                        "qty": i.qty, "unit_price": float(i.unit_price), "tax_rate": float(i.tax_rate),
                        "kot_id": str(i.kot_id) if i.kot_id else None, "is_void": i.is_void}
                       for i in o.items]}

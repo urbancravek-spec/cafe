@@ -179,11 +179,15 @@ class Order(Base):
     tax_amount: Mapped[float] = mapped_column(Numeric(12, 2), default=0)
     total: Mapped[float] = mapped_column(Numeric(12, 2), default=0)
     payments: Mapped[list] = mapped_column(JSON, default=list)  # [{mode: CASH|UPI, amount}]
+    payment_method: Mapped[str] = mapped_column(String(20), default="")  # UPI | COD | DINE_IN
+    delivery_address: Mapped[str] = mapped_column(String(400), default="")
+    upi_ref: Mapped[str] = mapped_column(String(100), default="")
     razorpay_order_id: Mapped[str] = mapped_column(String(60), default="")
     created_by: Mapped[uuid.UUID | None] = mapped_column(Uuid, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now)
     paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=now, onupdate=now)
+    table: Mapped["DiningTable | None"] = relationship("DiningTable")
     items: Mapped[list["OrderItem"]] = relationship(back_populates="order", cascade="all, delete-orphan")
     __table_args__ = (Index("ix_orders_outlet_created", "outlet_id", "created_at"),)
 

@@ -40,6 +40,9 @@ def ensure_columns() -> None:
             ("bills", "storage_provider", "VARCHAR(20) DEFAULT 'local'"),
             ("bills", "object_key", "VARCHAR(300) DEFAULT ''"),
             ("kots", "status", "VARCHAR(20) DEFAULT 'PENDING'"),
+            ("orders", "payment_method", "VARCHAR(20) DEFAULT ''"),
+            ("orders", "delivery_address", "VARCHAR(400) DEFAULT ''"),
+            ("orders", "upi_ref", "VARCHAR(100) DEFAULT ''"),
         ]:
             if tbl in insp.get_table_names() and col not in {c["name"] for c in insp.get_columns(tbl)}:
                 conn.execute(text(f"ALTER TABLE {tbl} ADD COLUMN {col} {ddl}"))

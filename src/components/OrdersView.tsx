@@ -8,7 +8,7 @@ import {
   Shift,
   RefundRecord
 } from '../types';
-import { api, getSession } from '../lib/backend';
+import { api, getSession, mapBackendOrderToPosOrder } from '../lib/backend';
 import { buildKot } from '../lib/escpos';
 import { isPrinterReady, printBytes } from '../lib/printer';
 import { formatCents, formatDateTime, formatTime } from '../storage';
@@ -64,15 +64,19 @@ export function OrdersView({
   const cloudSession = getSession();
   const [pendingCloudOrders, setPendingCloudOrders] = useState<any[]>([]);
   const [loadingCloudOrders, setLoadingCloudOrders] = useState(false);
+  const [cloudOrdersError, setCloudOrdersError] = useState('');
 
   const loadPendingCloudOrders = async () => {
     if (!cloudSession?.outlet) return;
     setLoadingCloudOrders(true);
     try {
       const rows = await api('/orders?status=PENDING_ACCEPT');
-      if (Array.isArray(rows)) setPendingCloudOrders(rows);
-    } catch {
-      // ignore offline
+      if (Array.isArray(rows)) {
+        setPendingCloudOrders(rows);
+        setCloudOrdersError('');
+      }
+    } catch (e: any) {
+      setCloudOrdersError(e?.message || 'Unable to fetch online orders from server.');
     } finally {
       setLoadingCloudOrders(false);
     }
@@ -88,74 +92,14 @@ export function OrdersView({
   const handleAcceptCloudOrder = async (o: any) => {
     try {
       const r = await api(`/orders/${o.id}/accept`, { method: 'POST' });
-      const now = new Date().toISOString();
-      const lines = (r.items || []).map((i: any) => ({
-        id: i.id,
-        menuItemId: i.menu_item_id || i.id,
-        nameSnapshot: i.name + (i.variant ? ` (${i.variant})` : ''),
-        codeSnapshot: 'WEB',
-        unitPriceCentsSnapshot: Math.round((i.unit_price || 0) * 100),
-        taxCategorySnapshot: 'standard' as const,
-        taxRatePercentSnapshot: i.tax_rate ?? 5,
-        quantity: i.qty,
-        stationSnapshot: 'grill' as const,
-        modifiers: [],
-        sent: true,
-        sentAt: now,
-        bumpedAt: null,
-        voided: false,
-        voidReason: null,
-        voidedAt: null,
-        lineNote: '',
-        lineDiscountType: 'none' as const,
-        lineDiscountKind: null,
-        lineDiscountValue: 0,
-        lineDiscountLabel: null,
-        lineDiscountRuleId: null,
-        lineDiscountCents: 0,
-        compReason: null,
-        approvedBy: null,
-      }));
-      const posOrder: Order = {
-        id: r.id,
-        orderNumber: `${o.source === 'WHATSAPP' ? 'WA' : 'WEB'}-${String(r.id).slice(0, 6).toUpperCase()}`,
-        type: o.table_label ? 'dine_in' : 'takeaway',
-        tableNumber: o.table_label ? Number(String(o.table_label).replace(/[^\d]/g, '')) || null : null,
-        guestCount: 1,
-        customerId: null,
-        customerName: r.customer_name || null,
-        customerPhone: r.customer_phone || null,
-        operatorId: activeOperator.id,
-        operatorName: activeOperator.name,
-        serviceStatus: 'sent',
-        paymentStatus: r.payments?.length ? 'paid' : 'unpaid',
-        lines,
-        orderDiscounts: [],
-        subtotalCents: Math.round((r.subtotal || 0) * 100),
-        lineDiscountCents: 0,
-        compCents: 0,
-        happyHourCents: 0,
-        orderDiscountCents: 0,
-        discountCents: Math.round((r.discount_amount || 0) * 100),
-        serviceChargeCents: 0,
-        taxCents: Math.round((r.tax_amount || 0) * 100),
-        totalDueCents: Math.round((r.total || 0) * 100),
-        amountPaidCents: r.payments?.length ? Math.round((r.total || 0) * 100) : 0,
-        refundedAmountCents: 0,
-        payments: [],
-        refunds: [],
-        openedAt: r.created_at || now,
-        sentAt: now,
-        closedAt: null,
-        shiftId: currentShift?.id ?? null,
-        prepNote: '',
-        internalNote: '',
-        reservationId: null,
-        timeline: [{ timestamp: now, description: `Confirmed ${o.source || 'WEB'} order`, operatorName: activeOperator.name }],
-      };
+      const posOrder = mapBackendOrderToPosOrder(
+        { ...r, source: r.source || o.source, table_label: r.table_label ?? o.table_label },
+        { id: activeOperator.id, name: activeOperator.name },
+        currentShift?.id ?? null
+      );
       onUpdateOrder(posOrder);
       if (isPrinterReady() && r.kot) {
-        printBytes(buildKot(posOrder, lines, settings, r.kot.kot_no)).catch(() => undefined);
+        printBytes(buildKot(posOrder, posOrder.lines, settings, r.kot.kot_no)).catch(() => undefined);
       }
       setPendingCloudOrders((prev) => prev.filter((x) => x.id !== o.id));
       onShowToast('Order confirmed & sent to Kitchen (KOT)', 'success');
@@ -667,9 +611,14 @@ export function OrdersView({
               Refresh
             </button>
           </div>
+          {cloudOrdersError && (
+            <div className="px-4 py-2.5 bg-[#FDECEC] text-[#AD3030] text-[12px] font-medium border-b border-[#E3D5BE]">
+              {cloudOrdersError}
+            </div>
+          )}
           {pendingCloudOrders.length === 0 ? (
             <div className="px-4 py-3 text-[12px] text-[#6B584C]">
-              No pending phone/QR orders for <b>{cloudSession.outlet.name}</b> right now.
+              No pending phone/QR orders for <b>{cloudSession.outlet.name}</b> (<code>{cloudSession.outlet.slug}</code>) right now.
             </div>
           ) : (
             <div className="divide-y divide-[#E3D5BE]">
@@ -683,23 +632,34 @@ export function OrdersView({
                         <span className="px-2 py-0.5 rounded-full bg-[#6E1414] text-white text-[11px] font-bold">
                           Table {o.table_label} QR
                         </span>
+                      ) : o.payment_method === 'UPI' ? (
+                        <span className="px-2 py-0.5 rounded-full bg-[#256044] text-white text-[11px] font-bold">
+                          UPI Direct{o.upi_ref ? ` (${o.upi_ref})` : ''}
+                        </span>
                       ) : (
                         <span className="px-2 py-0.5 rounded-full bg-[#FFF2D1] text-[#825400] border border-[#825400]/30 text-[11px] font-bold">
-                          Call to Confirm
+                          COD · Call to Confirm
                         </span>
                       )}
                     </div>
                     <div className="text-[12px] text-[#6B584C]">
                       {(o.items || []).map((i: any) => `${i.qty}× ${i.name}`).join(', ')}
                     </div>
-                    {o.customer_phone && (
-                      <a
-                        href={`tel:${o.customer_phone}`}
-                        className="inline-flex items-center gap-1 text-[12px] font-bold text-[#6E1414] hover:underline pt-0.5"
-                      >
-                        <Phone className="w-3 h-3" />
-                        Call {o.customer_phone}
-                      </a>
+                    {(o.customer_phone || o.delivery_address) && (
+                      <div className="flex items-center gap-2 flex-wrap pt-0.5">
+                        {o.customer_phone && (
+                          <a
+                            href={`tel:${o.customer_phone}`}
+                            className="inline-flex items-center gap-1 text-[12px] font-bold text-[#6E1414] hover:underline"
+                          >
+                            <Phone className="w-3 h-3" />
+                            Call {o.customer_phone}
+                          </a>
+                        )}
+                        {o.delivery_address && (
+                          <span className="text-[12px] text-[#6B584C]">· {o.delivery_address}</span>
+                        )}
+                      </div>
                     )}
                   </div>
                   <div className="flex items-center gap-2 shrink-0">

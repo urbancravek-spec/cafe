@@ -215,6 +215,9 @@ async def place_order(slug: str, p: PublicOrderIn, db: Session = Depends(get_db)
         if table
         else ("COD" if p.payment_method.upper() == "COD" else "UPI")
     )
+    order.payment_method = pay_method
+    order.delivery_address = p.delivery_address.strip()[:400]
+    order.upi_ref = p.upi_ref.strip()[:100]
     resp = {
         "order_id": str(oid),
         "total": float(order.total),

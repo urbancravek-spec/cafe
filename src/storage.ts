@@ -17,7 +17,7 @@ import {
 } from './types';
 import { buildSeed, normalizeDishImageUrl } from './demoData';
 import { formatCents, recalculateOrderTotals } from './lib/totals';
-import { fetchCloudSnapshot, pushCatalog, pushSettings, pushState, pushTables } from './lib/backend';
+import { fetchCloudSnapshot, mapBackendOrderToPosOrder, pushCatalog, pushSettings, pushState, pushTables } from './lib/backend';
 
 export { formatCents, recalculateOrderTotals };
 
@@ -1034,7 +1034,7 @@ export function useStorage() {
     hydrateFromCloud: useCallback(async () => {
       const snap = await fetchCloudSnapshot();
       if (!snap) return;
-      const { settingsRes, stateRes, menuRes, tablesRes } = snap;
+      const { settingsRes, stateRes, menuRes, tablesRes, ordersRes } = snap;
       if (settingsRes) {
         const merged: RestaurantSettings = {
           ...settings,
@@ -1139,6 +1139,21 @@ export function useStorage() {
       if (Array.isArray(stateRes.stockLog)) {
         setStockLogState(stateRes.stockLog);
         writeKey(STORAGE_KEYS.STOCK_LOG, JSON.stringify(stateRes.stockLog));
+      }
+      if (Array.isArray(ordersRes) && ordersRes.length > 0) {
+        const activeCloud = ordersRes
+          .filter((o: any) => o.status === 'RUNNING' || o.status === 'BILLED')
+          .map((o: any) => mapBackendOrderToPosOrder(o));
+        if (activeCloud.length > 0) {
+          setOrdersState((prev) => {
+            const existingIds = new Set(prev.map((x) => x.id));
+            const additions = activeCloud.filter((x: Order) => !existingIds.has(x.id));
+            if (additions.length === 0) return prev;
+            const merged = [...additions, ...prev];
+            writeKey(STORAGE_KEYS.ORDERS, JSON.stringify(merged));
+            return merged;
+          });
+        }
       }
       refreshStorageBytes();
     }, [settings, refreshStorageBytes]),

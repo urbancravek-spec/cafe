@@ -344,13 +344,14 @@ export function pushState(key: string, data: unknown) {
 
 export async function fetchCloudSnapshot() {
   if (!getSession()?.outlet) return null;
-  const [settingsRes, stateRes, menuRes, tablesRes] = await Promise.all([
+  const [settingsRes, stateRes, menuRes, tablesRes, ordersRes] = await Promise.all([
     api('/settings').catch(() => null),
     api('/state').catch(() => ({})),
     api('/menu').catch(() => null),
     api('/tables').catch(() => null),
+    api('/orders').catch(() => null),
   ]);
-  return { settingsRes, stateRes: stateRes || {}, menuRes, tablesRes };
+  return { settingsRes, stateRes: stateRes || {}, menuRes, tablesRes, ordersRes };
 }
 
 export interface BackendCategory {
@@ -393,6 +394,130 @@ export async function fetchBackendTables(): Promise<BackendTable[]> {
 
 export async function fetchBackendOrders(): Promise<any[]> {
   return api('/orders');
+}
+
+export function mapBackendOrderToPosOrder(
+  r: any,
+  operator: { id: string; name: string } = { id: 'web', name: r?.source || 'WEB' },
+  shiftId: string | null = null
+): Order {
+  const now = new Date().toISOString();
+  const source = r?.source || 'WEB';
+  const tableLabel = r?.table_label ?? r?.table ?? null;
+  const parsedTableNum = tableLabel ? Number(String(tableLabel).replace(/[^\d]/g, '')) || null : null;
+  const lines = (r?.items || []).map((i: any) => {
+    const unitCents = Math.round((Number(i.unit_price) || 0) * 100);
+    const qty = Math.max(1, Number(i.qty) || 1);
+    return {
+      id: String(i.id || crypto.randomUUID()),
+      menuItemId: String(i.menu_item_id || i.id || 'web-item'),
+      nameSnapshot: `${i.name || 'Item'}${i.variant ? ` (${i.variant})` : ''}`,
+      basePriceCentsSnapshot: unitCents,
+      quantity: qty,
+      selectedModifiers: Array.isArray(i.addons)
+        ? i.addons.map((a: string) => ({
+            groupId: 'addon',
+            groupName: 'Addon',
+            optionId: a,
+            optionName: a,
+            priceDeltaCents: 0,
+          }))
+        : [],
+      unitPriceCentsSnapshot: unitCents,
+      taxRatePercentSnapshot: i.tax_rate ?? 5,
+      lineTotalCents: unitCents * qty,
+      station: 'grill' as const,
+      addedAt: r?.created_at || now,
+      sent: true,
+      sentAt: now,
+      bumpedAt: null,
+      voided: Boolean(i.is_void),
+      voidReason: null,
+      voidedAt: null,
+      lineNote: '',
+      lineDiscountType: 'none' as const,
+      lineDiscountKind: null,
+      lineDiscountValue: 0,
+      lineDiscountLabel: null,
+      lineDiscountRuleId: null,
+      lineDiscountCents: 0,
+      compReason: null,
+      approvedBy: null,
+    };
+  });
+
+  const statusMap: Record<string, Order['serviceStatus']> = {
+    RUNNING: 'sent',
+    BILLED: 'served',
+    PAID: 'closed',
+    CANCELLED: 'canceled',
+    REJECTED: 'canceled',
+  };
+  const serviceStatus = statusMap[String(r?.status || 'RUNNING')] ?? 'sent';
+  const hasPayments = Array.isArray(r?.payments) && r.payments.length > 0;
+  const totalCents = Math.round((Number(r?.total) || 0) * 100);
+  const deliveryAddress = String(r?.delivery_address || '').trim();
+  const upiRef = String(r?.upi_ref || '').trim();
+  const payMethod = String(r?.payment_method || '').trim();
+  const noteParts = [
+    payMethod && payMethod !== 'DINE_IN' ? `Payment: ${payMethod}` : '',
+    upiRef ? `UPI Ref: ${upiRef}` : '',
+    deliveryAddress ? `Address: ${deliveryAddress}` : '',
+  ].filter(Boolean);
+
+  return {
+    id: String(r.id),
+    orderNumber:
+      r?.bill_no ||
+      `${source === 'WHATSAPP' ? 'WA' : 'WEB'}-${String(r.id).slice(0, 6).toUpperCase()}`,
+    type: tableLabel ? 'dine_in' : 'takeaway',
+    tableNumber: parsedTableNum,
+    guestCount: 1,
+    customerId: null,
+    customerName: r?.customer_name || null,
+    customerPhone: r?.customer_phone || null,
+    operatorId: operator.id,
+    operatorName: operator.name,
+    serviceStatus,
+    paymentStatus: hasPayments || r?.status === 'PAID' ? 'paid' : 'unpaid',
+    lines,
+    orderDiscounts: [],
+    subtotalCents: Math.round((Number(r?.subtotal) || 0) * 100),
+    lineDiscountCents: 0,
+    compCents: 0,
+    happyHourCents: 0,
+    orderDiscountCents: 0,
+    discountCents: Math.round((Number(r?.discount_amount) || 0) * 100),
+    serviceChargeCents: 0,
+    taxCents: Math.round((Number(r?.tax_amount) || 0) * 100),
+    totalDueCents: totalCents,
+    amountPaidCents: hasPayments || r?.status === 'PAID' ? totalCents : 0,
+    refundedAmountCents: 0,
+    payments: (r?.payments || []).map((p: any, idx: number) => ({
+      id: `pay-${idx}`,
+      timestamp: now,
+      shiftId,
+      method: p.mode === 'CASH' ? 'cash' : 'card_demo',
+      amountCents: Math.round((Number(p.amount) || 0) * 100),
+      operatorId: operator.id,
+      operatorName: operator.name,
+    })),
+    refunds: [],
+    openedAt: r?.created_at || now,
+    sentAt: now,
+    closedAt: serviceStatus === 'closed' || serviceStatus === 'canceled' ? now : null,
+    shiftId,
+    prepNote: deliveryAddress ? `Delivery: ${deliveryAddress}` : '',
+    internalNote: noteParts.join(' · '),
+    reservationId: null,
+    timeline: [
+      {
+        timestamp: now,
+        description: `Accepted ${source} order`,
+        operatorName: operator.name,
+      },
+    ],
+  };
 }
 
 export async function fetchDayClosingSummary(day?: string): Promise<{

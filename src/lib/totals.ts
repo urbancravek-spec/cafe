@@ -109,9 +109,10 @@ export function recalculateOrderTotals(
   const discountCents = compCents + lineDiscountCents + orderDiscountCents;
   const discountedSubtotal = Math.max(0, subtotalCents - discountCents);
 
-  const serviceChargeCents = settings.serviceChargeEnabled
-    ? Math.round((discountedSubtotal * settings.serviceChargePercent) / 100)
-    : 0;
+  const serviceChargeCents =
+    settings.serviceChargeEnabled && order.type === 'dine_in'
+      ? Math.round((discountedSubtotal * settings.serviceChargePercent) / 100)
+      : 0;
 
   const ratio = afterLines > 0 ? Math.max(0, afterLines - orderDiscountCents) / afterLines : 1;
   let taxCents = 0;

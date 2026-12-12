@@ -764,7 +764,7 @@ export function UnifiedLoginPage({
                     required
                     value={staffIdentifier}
                     onChange={(e) => setStaffIdentifier(e.target.value)}
-                    placeholder="kitchen / cashier / owner@cafe.in"
+                    placeholder="cw_cashier / cw_kitchen / admin@cafe-wheat.in"
                     className="w-full h-12 pl-10 pr-4 rounded-xl border border-[#E3D5BE] focus:outline-none focus:ring-2 focus:ring-[#6E1414]/30 focus:border-[#6E1414] text-[15px]"
                   />
                 </div>

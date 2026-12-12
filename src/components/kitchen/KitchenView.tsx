@@ -80,7 +80,7 @@ export function KitchenView({
       const dest = t.tableNumber ? `Table T${t.tableNumber}` : t.orderNumber;
       sendPushNotification(
         `New KOT · ${dest}`,
-        t.lines.map((l) => `${l.quantity}× ${l.itemName}`).join(', '),
+        t.lines.map((l) => `${l.quantity}× ${l.nameSnapshot}`).join(', '),
         `kot-${t.id}`
       );
     }

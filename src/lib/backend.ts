@@ -269,7 +269,8 @@ export async function uploadImage(file: File): Promise<string> {
 }
 
 export function pushSettings(s: RestaurantSettings) {
-  if (!getSession()?.outlet) return;
+  const sess = getSession();
+  if (!sess?.outlet || (sess.role !== 'OWNER' && sess.role !== 'CAFE_ADMIN')) return;
   const { name, address, phone, receiptTaxId, upiId, paperWidth, taxRatePercent, ...ui_settings } = s;
   api('/settings', {
     method: 'PUT',

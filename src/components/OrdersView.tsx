@@ -65,6 +65,7 @@ export function OrdersView({
   const [pendingCloudOrders, setPendingCloudOrders] = useState<any[]>([]);
   const [loadingCloudOrders, setLoadingCloudOrders] = useState(false);
   const [cloudOrdersError, setCloudOrdersError] = useState('');
+  const [busyCloudIds, setBusyCloudIds] = useState<Record<string, boolean>>({});
 
   const loadPendingCloudOrders = async () => {
     if (!cloudSession?.outlet) return;
@@ -86,10 +87,17 @@ export function OrdersView({
     if (!cloudSession?.outlet) return;
     loadPendingCloudOrders();
     const t = window.setInterval(loadPendingCloudOrders, 10_000);
-    return () => window.clearInterval(t);
+    const onChanged = () => loadPendingCloudOrders();
+    window.addEventListener('cafe-pending-orders-changed', onChanged);
+    return () => {
+      window.clearInterval(t);
+      window.removeEventListener('cafe-pending-orders-changed', onChanged);
+    };
   }, [cloudSession?.outlet?.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleAcceptCloudOrder = async (o: any) => {
+    if (busyCloudIds[o.id]) return;
+    setBusyCloudIds((b) => ({ ...b, [o.id]: true }));
     try {
       const r = await api(`/orders/${o.id}/accept`, { method: 'POST' });
       const posOrder = mapBackendOrderToPosOrder(
@@ -104,18 +112,41 @@ export function OrdersView({
       setPendingCloudOrders((prev) => prev.filter((x) => x.id !== o.id));
       onShowToast('Order confirmed & sent to Kitchen (KOT)', 'success');
     } catch (e: any) {
-      onShowToast(e?.message || 'Failed to confirm order', 'error');
+      if (e?.status === 409) {
+        setPendingCloudOrders((prev) => prev.filter((x) => x.id !== o.id));
+        onShowToast('Order was already confirmed', 'warning');
+      } else {
+        onShowToast(e?.message || 'Failed to confirm order', 'error');
+      }
+    } finally {
+      setBusyCloudIds((b) => {
+        const next = { ...b };
+        delete next[o.id];
+        return next;
+      });
     }
   };
 
   const handleRejectCloudOrder = async (o: any) => {
+    if (busyCloudIds[o.id]) return;
     const reason = prompt('Reason for rejecting order:') ?? '';
+    setBusyCloudIds((b) => ({ ...b, [o.id]: true }));
     try {
       await api(`/orders/${o.id}/reject?reason=${encodeURIComponent(reason)}`, { method: 'POST' });
       setPendingCloudOrders((prev) => prev.filter((x) => x.id !== o.id));
       onShowToast('Order rejected', 'warning');
     } catch (e: any) {
-      onShowToast(e?.message || 'Failed to reject order', 'error');
+      if (e?.status === 409) {
+        setPendingCloudOrders((prev) => prev.filter((x) => x.id !== o.id));
+      } else {
+        onShowToast(e?.message || 'Failed to reject order', 'error');
+      }
+    } finally {
+      setBusyCloudIds((b) => {
+        const next = { ...b };
+        delete next[o.id];
+        return next;
+      });
     }
   };
 
@@ -589,7 +620,19 @@ export function OrdersView({
       )}
 
       {/* Pending Online / Phone / Table QR Orders (Always visible for Cashier & Owner) */}
-      {cloudSession?.outlet && (
+      {!cloudSession?.outlet ? (
+        <div className="mt-4 bg-[#FFF2D1] border border-[#825400]/40 rounded-xl px-4 py-3 text-[13px] text-[#2B1B12] flex items-center justify-between gap-3 flex-wrap">
+          <span>
+            <b>Not signed in to Cloud POS.</b> Sign in as cafe staff (e.g. <code>cw_cashier</code> / PIN <code>2222</code> for <code>cafe-wheat</code>) to receive live mobile app &amp; QR orders.
+          </span>
+          <a
+            href="#/login"
+            className="h-8 px-3 rounded-lg bg-[#6E1414] text-white text-[12px] font-bold inline-flex items-center"
+          >
+            Staff Sign In
+          </a>
+        </div>
+      ) : (
         <div className="mt-4 bg-white rounded-xl border border-[#E3D5BE] overflow-hidden">
           <div className="px-4 py-2.5 bg-[#FDF4E7] border-b border-[#E3D5BE] flex items-center justify-between gap-2 flex-wrap">
             <div className="flex items-center gap-2 text-[13px] font-bold text-[#6E1414]">
@@ -665,16 +708,18 @@ export function OrdersView({
                   <div className="flex items-center gap-2 shrink-0">
                     <button
                       type="button"
+                      disabled={Boolean(busyCloudIds[o.id])}
                       onClick={() => handleAcceptCloudOrder(o)}
-                      className="h-9 px-3.5 rounded-lg bg-[#256044] hover:bg-[#1C4B35] text-white text-[12px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
+                      className="h-9 px-3.5 rounded-lg bg-[#256044] hover:bg-[#1C4B35] disabled:opacity-50 text-white text-[12px] font-bold inline-flex items-center gap-1.5 cursor-pointer"
                     >
                       <CheckCircle2 className="w-3.5 h-3.5" />
-                      Confirm &amp; KOT
+                      {busyCloudIds[o.id] ? 'Confirming…' : 'Confirm & KOT'}
                     </button>
                     <button
                       type="button"
+                      disabled={Boolean(busyCloudIds[o.id])}
                       onClick={() => handleRejectCloudOrder(o)}
-                      className="h-9 px-3 rounded-lg border border-[#E3D5BE] text-[#AD3030] hover:bg-[#FDECEC] text-[12px] font-semibold cursor-pointer"
+                      className="h-9 px-3 rounded-lg border border-[#E3D5BE] text-[#AD3030] hover:bg-[#FDECEC] disabled:opacity-50 text-[12px] font-semibold cursor-pointer"
                     >
                       Reject
                     </button>

@@ -825,7 +825,11 @@ export function App() {
         waitlistCount={waitlistCount}
         inventoryAlertCount={inventoryAlertCount}
         happyHourLive={happyHourLive}
-        cloudLabel={cloudSession ? `${cloudSession.name} (${cloudSession.role})` : 'Cloud Login'}
+        cloudLabel={
+          cloudSession
+            ? `${cloudSession.name} (${cloudSession.role}${cloudSession.outlet?.slug ? ` · ${cloudSession.outlet.slug}` : ''})`
+            : 'Cloud Login'
+        }
         onOpenCloudLogin={() => {
           if (cloudSession) {
             if (confirm(`Signed in as ${cloudSession.name} (${cloudSession.role}). Sign out to switch role?`)) {
@@ -1050,6 +1054,8 @@ export function App() {
       <IncomingOrdersBanner
         session={cloudSession}
         settings={settings}
+        activeNav={effectiveAppNav}
+        onViewOrders={() => navigateTo('orders')}
         onAcceptOrder={(o) => saveOrder(o)}
         onShowToast={showToast}
       />

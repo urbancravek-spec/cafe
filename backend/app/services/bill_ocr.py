@@ -86,11 +86,10 @@ async def extract_bill_with_vision(content: bytes, mime_type: str) -> dict:
             "generationConfig": {
                 "responseMimeType": "application/json",
                 "temperature": 0.1,
-                "thinkingConfig": {"thinkingBudget": 0},
             },
         }
         errors: list[str] = []
-        for model in ("gemini-2.5-flash", "gemini-2.5-flash-lite"):
+        for model in ("gemini-3.5-flash-lite", "gemini-flash-latest", "gemini-2.5-flash"):
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
             try:
                 async with httpx.AsyncClient(timeout=45) as c:

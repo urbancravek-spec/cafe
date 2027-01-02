@@ -429,6 +429,31 @@ export function UnifiedLoginPage({
     }
   };
 
+  const consentCheckbox = (
+    <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[#FAF6EC] border border-[#E3D5BE] text-[12px] text-[#4A382D] leading-snug cursor-pointer select-none">
+      <input
+        type="checkbox"
+        checked={dpdpConsent}
+        onChange={(e) => {
+          setDpdpConsent(e.target.checked);
+          if (e.target.checked && error.includes('consent')) setError('');
+        }}
+        className="mt-0.5 w-4 h-4 accent-[#6E1414] rounded cursor-pointer shrink-0"
+      />
+      <span>
+        I confirm I am 18+ (or have guardian consent) and agree to the{' '}
+        <a href="#/privacy" className="text-[#6E1414] font-semibold underline">
+          Privacy Policy
+        </a>{' '}
+        &amp;{' '}
+        <a href="#/terms" className="text-[#6E1414] font-semibold underline">
+          Terms
+        </a>{' '}
+        for order processing and WhatsApp/email OTP updates.
+      </span>
+    </label>
+  );
+
   return (
     <div className="min-h-screen bg-[#FAF6EC] text-[#2B1B12] flex flex-col lg:flex-row">
       {/* Left Brand Showcase (Desktop) */}
@@ -543,6 +568,8 @@ export function UnifiedLoginPage({
                     We&apos;ll send a 6-digit one-time code to sign you in instantly.
                   </p>
                 </div>
+
+                {consentCheckbox}
 
                 {error && (
                   <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-[13px] text-red-700 font-medium">
@@ -692,6 +719,8 @@ export function UnifiedLoginPage({
                     We&apos;ll send a 6-digit verification code directly to your WhatsApp.
                   </p>
                 </div>
+
+                {consentCheckbox}
 
                 {error && (
                   <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-[13px] text-red-700 font-medium">
@@ -872,32 +901,6 @@ export function UnifiedLoginPage({
 
           {/* Invisible reCAPTCHA anchor for Firebase Phone Auth */}
           <div id="firebase-recaptcha-container" />
-
-          {/* Explicit DPDP Act (2023) Consent Notice */}
-          {tab !== 'staff_pin' && (
-            <label className="flex items-start gap-2.5 p-3 rounded-xl bg-[#FAF6EC] border border-[#E3D5BE] text-[12px] text-[#4A382D] leading-snug cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={dpdpConsent}
-                onChange={(e) => {
-                  setDpdpConsent(e.target.checked);
-                  if (e.target.checked && error.includes('consent')) setError('');
-                }}
-                className="mt-0.5 w-4 h-4 accent-[#6E1414] rounded cursor-pointer shrink-0"
-              />
-              <span>
-                I confirm I am 18+ (or have guardian consent) and agree to the{' '}
-                <a href="#/privacy" className="text-[#6E1414] font-semibold underline">
-                  Privacy Policy
-                </a>{' '}
-                &amp;{' '}
-                <a href="#/terms" className="text-[#6E1414] font-semibold underline">
-                  Terms
-                </a>{' '}
-                for order processing and WhatsApp/email OTP updates.
-              </span>
-            </label>
-          )}
 
           {/* Divider + Google Sign-In */}
           <div className="relative py-1">

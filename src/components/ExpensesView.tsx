@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { api, API_BASE, ApiError, enqueueMutation, getSession } from '../lib/backend';
+import { api, API_BASE, ApiError, enqueueMutation, ensureFreshToken, getSession } from '../lib/backend';
 import { BillReviewModal } from './expenses/BillReviewModal';
 import {
   ALL_EXPENSE_CATEGORIES,
@@ -189,7 +189,7 @@ export function ExpensesView({
       const prepared = await prepareBillFile(file);
       const form = new FormData();
       form.set('file', prepared);
-      const freshToken = getSession()?.token || session.token;
+      const freshToken = (await ensureFreshToken()) || getSession()?.token || session.token;
       const r = await fetch(`${API_BASE}/expenses/extract`, {
         method: 'POST',
         body: form,
@@ -632,8 +632,16 @@ export function ExpensesView({
           masterItems={masterItems}
           onMasterItemCreated={(m) => setMasterItems((prev) => [...prev, m])}
           onClose={() => setReviewBill(null)}
-          onConfirmed={() => {
+          onConfirmed={(approved) => {
             setReviewBill(null);
+            setBills((prev) => [approved, ...prev.filter((b) => b.id !== approved.id)]);
+            if (approved.bill_date && startDate && approved.bill_date < startDate) {
+              setStartDate(approved.bill_date);
+            }
+            if (approved.bill_date && endDate && approved.bill_date > endDate) {
+              setEndDate(approved.bill_date);
+            }
+            setTab('ledger');
             loadAll();
           }}
           onShowToast={onShowToast}

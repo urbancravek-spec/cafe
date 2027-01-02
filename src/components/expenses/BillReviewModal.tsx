@@ -39,6 +39,7 @@ export function BillReviewModal({
   const [notes, setNotes] = useState(bill.notes || '');
   const [lines, setLines] = useState<BillLineItemRecord[]>(bill.line_items || []);
   const [busy, setBusy] = useState(false);
+  const [saveError, setSaveError] = useState('');
 
   const linesSum = lines.reduce((s, l) => s + Number(l.line_total || 0), 0);
   const computedTotal = Number((linesSum + Number(taxAmount || 0)).toFixed(2));
@@ -93,29 +94,56 @@ export function BillReviewModal({
   };
 
   const confirm = async () => {
+    setSaveError('');
+    const cleanTotal = Math.max(0, Number(totalAmount) || 0);
+    const cleanTax = Math.max(0, Number(taxAmount) || 0);
+    const cleanDate = billDate || new Date().toISOString().slice(0, 10);
+    const cleanLines = lines
+      .filter((l) => l.raw_text.trim())
+      .map((l) => {
+        const qty = Number(l.quantity);
+        const mult = Number(l.unit_multiplier);
+        const up = Number(l.unit_price);
+        const lt = Number(l.line_total);
+        const conf = Number(l.confidence_score);
+        return {
+          raw_text: l.raw_text.trim().slice(0, 240),
+          master_item_id: l.master_item_id || null,
+          quantity: Number.isFinite(qty) && qty > 0 ? qty : 1,
+          unit: (l.unit || 'pcs').trim().slice(0, 30) || 'pcs',
+          unit_price: Number.isFinite(up) && up >= 0 ? up : 0,
+          line_total: Number.isFinite(lt) && lt >= 0 ? lt : 0,
+          unit_multiplier: Number.isFinite(mult) && mult > 0 ? mult : 1,
+          confidence_score: Number.isFinite(conf) ? Math.min(1, Math.max(0, conf > 1 && conf <= 100 ? conf / 100 : conf)) : 1,
+          remember_alias: Boolean(l.remember_alias),
+        };
+      });
+
     setBusy(true);
     try {
-      const subtotal = Math.max(0, Number(totalAmount || 0) - Number(taxAmount || 0));
+      const subtotal = Math.max(0, Number((cleanTotal - cleanTax).toFixed(2)));
       const approved = await api<BillRecord>(`/expenses/${bill.id}/confirm`, {
         method: 'POST',
         json: {
-          vendor_name: vendorName,
-          bill_date: billDate,
-          invoice_number: invoiceNo,
+          vendor_name: vendorName.trim(),
+          bill_date: cleanDate,
+          invoice_number: invoiceNo.trim(),
           cost_type: costType,
-          category,
+          category: category || 'Other',
           subtotal,
-          tax_amount: Number(taxAmount || 0),
-          total_amount: Number(totalAmount || 0),
+          tax_amount: cleanTax,
+          total_amount: cleanTotal,
           payment_mode: paymentMode,
-          notes,
-          line_items: lines.filter((l) => l.raw_text.trim()),
+          notes: notes.trim(),
+          line_items: cleanLines,
         },
       });
       onShowToast('Bill approved & inventory updated', 'success');
       onConfirmed(approved);
     } catch (e) {
-      onShowToast((e as Error).message, 'error');
+      const msg = (e as Error).message || 'Could not save bill';
+      setSaveError(msg);
+      onShowToast(msg, 'error');
     } finally {
       setBusy(false);
     }
@@ -364,6 +392,13 @@ export function BillReviewModal({
             </div>
           </div>
         </div>
+
+        {saveError && (
+          <div className="px-5 py-2 bg-[#FDECEC] border-t border-[#AD3030]/30 text-[#AD3030] text-[12px] font-medium flex items-center gap-2">
+            <AlertTriangle className="w-4 h-4 shrink-0" />
+            <span>{saveError}</span>
+          </div>
+        )}
 
         <div className="px-5 py-3 border-t border-[#DEDFD8] bg-[#F7F6F3] flex items-center justify-end gap-3">
           <button onClick={onClose} className="h-10 px-4 rounded-md border border-[#DEDFD8] bg-white text-[13px] font-medium">Cancel</button>

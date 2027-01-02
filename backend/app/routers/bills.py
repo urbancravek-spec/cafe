@@ -219,17 +219,21 @@ async def extract_bill(file: UploadFile = File(...), ctx: Ctx = Depends(staff), 
         if not raw_txt:
             continue
         al = aliases.get(raw_txt.lower())
+        raw_conf = _safe_float(item.get("confidence"), 0.7)
+        if raw_conf > 1.0 and raw_conf <= 100.0:
+            raw_conf = raw_conf / 100.0
+        safe_conf = round(min(1.0, max(0.0, raw_conf)), 3)
         db.add(BillLineItem(
             outlet_id=ctx.outlet_id,
             bill_id=bill.id,
             raw_text=raw_txt,
             master_item_id=al.master_item_id if al else None,
-            quantity=float(item.get("quantity") or 1),
-            unit=(item.get("unit") or "pcs")[:30],
-            unit_price=float(item.get("unit_price") or 0),
-            line_total=float(item.get("line_total") or 0),
-            unit_multiplier=float(al.unit_multiplier) if al else 1.0,
-            confidence_score=float(item.get("confidence") if item.get("confidence") is not None else 0.7),
+            quantity=max(0.001, _safe_float(item.get("quantity"), 1.0)),
+            unit=(str(item.get("unit") or "pcs").strip() or "pcs")[:30],
+            unit_price=max(0.0, _safe_float(item.get("unit_price"), 0.0)),
+            line_total=max(0.0, _safe_float(item.get("line_total"), 0.0)),
+            unit_multiplier=max(0.001, float(al.unit_multiplier)) if al else 1.0,
+            confidence_score=safe_conf,
         ))
 
     db.commit()
@@ -287,15 +291,17 @@ def confirm_bill(bill_id: uuid.UUID, p: ConfirmBillIn, ctx: Ctx = Depends(staff)
     if bill.status == BillStatus.APPROVED:
         raise HTTPException(409, "Bill already approved")
 
-    vendor = _upsert_vendor(db, ctx.outlet_id, p.vendor_name, p.cost_type, p.category)
+    vendor_name_clean = p.vendor_name.strip()[:160]
+    category_clean = (p.category or "Other").strip()[:60] or "Other"
+    vendor = _upsert_vendor(db, ctx.outlet_id, vendor_name_clean, p.cost_type, category_clean)
     bill.vendor_id = vendor.id if vendor else None
-    bill.vendor_name_raw = p.vendor_name.strip()
+    bill.vendor_name_raw = vendor_name_clean
     bill.bill_date = p.bill_date
-    bill.invoice_number = p.invoice_number.strip()
+    bill.invoice_number = p.invoice_number.strip()[:80]
     bill.cost_type = p.cost_type
-    bill.category = p.category
+    bill.category = category_clean
     bill.subtotal, bill.tax_amount, bill.total_amount = p.subtotal, p.tax_amount, p.total_amount
-    bill.payment_mode, bill.notes = p.payment_mode, p.notes
+    bill.payment_mode, bill.notes = p.payment_mode, (p.notes or "")[:400]
     bill.has_math_mismatch = bool(p.line_items) and abs(sum(l.line_total for l in p.line_items) + p.tax_amount - p.total_amount) > 1.0
     bill.status = BillStatus.APPROVED
 
@@ -307,11 +313,13 @@ def confirm_bill(bill_id: uuid.UUID, p: ConfirmBillIn, ctx: Ctx = Depends(staff)
     pending_aliases: dict[str, VendorItemAlias] = {}
     for li in p.line_items:
         safe_master_id = li.master_item_id if li.master_item_id in valid_master_ids else None
+        conf = li.confidence_score / 100.0 if 1.0 < li.confidence_score <= 100.0 else li.confidence_score
+        safe_conf = round(min(1.0, max(0.0, conf)), 3)
         bill.line_items.append(BillLineItem(
-            outlet_id=ctx.outlet_id, bill_id=bill.id, raw_text=li.raw_text,
-            master_item_id=safe_master_id, quantity=li.quantity, unit=li.unit,
-            unit_price=li.unit_price, line_total=li.line_total,
-            unit_multiplier=li.unit_multiplier, confidence_score=li.confidence_score,
+            outlet_id=ctx.outlet_id, bill_id=bill.id, raw_text=li.raw_text.strip()[:240],
+            master_item_id=safe_master_id, quantity=max(0.001, li.quantity), unit=(li.unit.strip() or "pcs")[:30],
+            unit_price=max(0.0, li.unit_price), line_total=max(0.0, li.line_total),
+            unit_multiplier=max(0.001, li.unit_multiplier), confidence_score=safe_conf,
         ))
         if li.remember_alias and vendor and safe_master_id:
             norm = li.raw_text.strip().lower()[:240]

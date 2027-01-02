@@ -44,6 +44,8 @@ interface RemoteDeliveryConfig {
   radius_km: number;
   require_location: boolean;
   delivery_charge?: number;
+  delivery_base_km?: number;
+  delivery_per_km_charge?: number;
   extra_charge?: number;
   extra_charge_label?: string;
   free_delivery_above?: number;
@@ -533,13 +535,34 @@ export function StorefrontMenuPage({
     radius_km: 10,
     require_location: true,
     delivery_charge: 0,
+    delivery_base_km: 0,
+    delivery_per_km_charge: 0,
     extra_charge: 0,
     extra_charge_label: 'Packaging & Handling',
     free_delivery_above: 0,
     allow_cod: true,
   };
+
+  const distanceKm = useMemo(() => {
+    if (
+      !customerCoords ||
+      deliveryCfg.lat === null ||
+      deliveryCfg.lng === null
+    ) {
+      return null;
+    }
+    return haversineKm(deliveryCfg.lat, deliveryCfg.lng, customerCoords.lat, customerCoords.lng);
+  }, [customerCoords, deliveryCfg.lat, deliveryCfg.lng]);
+
   const ownerUpiId = (remoteOutlet?.upi_id || '').trim();
-  const rawDeliveryCharge = isDineInTable ? 0 : Math.max(0, Number(deliveryCfg.delivery_charge) || 0);
+  const baseDeliveryCharge = isDineInTable ? 0 : Math.max(0, Number(deliveryCfg.delivery_charge) || 0);
+  const deliveryBaseKm = Math.max(0, Number(deliveryCfg.delivery_base_km) || 0);
+  const deliveryPerKm = Math.max(0, Number(deliveryCfg.delivery_per_km_charge) || 0);
+  const rawDeliveryCharge = isDineInTable
+    ? 0
+    : distanceKm !== null && deliveryPerKm > 0
+      ? Math.round((baseDeliveryCharge + Math.max(0, Math.ceil(distanceKm - deliveryBaseKm)) * deliveryPerKm) * 100) / 100
+      : baseDeliveryCharge;
   const freeAbove = Math.max(0, Number(deliveryCfg.free_delivery_above) || 0);
   const deliveryFee = isDineInTable ? 0 : freeAbove > 0 && subtotal >= freeAbove ? 0 : rawDeliveryCharge;
   const extraFee = isDineInTable ? 0 : Math.max(0, Number(deliveryCfg.extra_charge) || 0);
@@ -569,17 +592,6 @@ export function StorefrontMenuPage({
       cancelled = true;
     };
   }, [upiPayUri, paymentMethod, cartOpen, grandTotal]);
-
-  const distanceKm = useMemo(() => {
-    if (
-      !customerCoords ||
-      deliveryCfg.lat === null ||
-      deliveryCfg.lng === null
-    ) {
-      return null;
-    }
-    return haversineKm(deliveryCfg.lat, deliveryCfg.lng, customerCoords.lat, customerCoords.lng);
-  }, [customerCoords, deliveryCfg.lat, deliveryCfg.lng]);
 
   const isOutOfRange = !isDineInTable && distanceKm !== null && distanceKm > deliveryCfg.radius_km;
   const locationMissing = !isDineInTable && deliveryCfg.require_location && !customerCoords;
@@ -1501,9 +1513,12 @@ export function StorefrontMenuPage({
                       <span>GST (5%)</span>
                       <span className="tabular-nums">₹{gst}</span>
                     </div>
-                    {(rawDeliveryCharge > 0 || freeAbove > 0) && (
+                    {(rawDeliveryCharge > 0 || deliveryPerKm > 0 || freeAbove > 0) && (
                       <div className="flex justify-between text-[#6B584C]">
-                        <span>Delivery Charge</span>
+                        <span>
+                          Delivery Charge
+                          {distanceKm !== null && deliveryPerKm > 0 ? ` (${distanceKm.toFixed(1)} km)` : ''}
+                        </span>
                         <span className="tabular-nums font-semibold">
                           {deliveryFee === 0 ? <span className="text-[#256044]">FREE</span> : `₹${deliveryFee}`}
                         </span>

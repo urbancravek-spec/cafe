@@ -46,6 +46,8 @@ export function OwnerDashboardView({
   const [requireLocation, setRequireLocation] = useState(true);
   const [cafeUpiId, setCafeUpiId] = useState('');
   const [deliveryCharge, setDeliveryCharge] = useState(0);
+  const [deliveryBaseKm, setDeliveryBaseKm] = useState(2);
+  const [deliveryPerKmCharge, setDeliveryPerKmCharge] = useState(0);
   const [extraCharge, setExtraCharge] = useState(0);
   const [extraChargeLabel, setExtraChargeLabel] = useState('Packaging & Handling');
   const [freeDeliveryAbove, setFreeDeliveryAbove] = useState(0);
@@ -89,6 +91,12 @@ export function OwnerDashboardView({
         }
         if (ui.delivery_charge !== undefined && Number.isFinite(Number(ui.delivery_charge))) {
           setDeliveryCharge(Number(ui.delivery_charge));
+        }
+        if (ui.delivery_base_km !== undefined && Number.isFinite(Number(ui.delivery_base_km))) {
+          setDeliveryBaseKm(Number(ui.delivery_base_km));
+        }
+        if (ui.delivery_per_km_charge !== undefined && Number.isFinite(Number(ui.delivery_per_km_charge))) {
+          setDeliveryPerKmCharge(Number(ui.delivery_per_km_charge));
         }
         if (ui.extra_charge !== undefined && Number.isFinite(Number(ui.extra_charge))) {
           setExtraCharge(Number(ui.extra_charge));
@@ -201,6 +209,8 @@ export function OwnerDashboardView({
             delivery_radius_km: radius,
             require_location_for_delivery: requireLocation,
             delivery_charge: Math.max(0, Number(deliveryCharge) || 0),
+            delivery_base_km: Math.max(0, Math.min(100, Number(deliveryBaseKm) || 0)),
+            delivery_per_km_charge: Math.max(0, Math.min(500, Number(deliveryPerKmCharge) || 0)),
             extra_charge: Math.max(0, Number(extraCharge) || 0),
             extra_charge_label: extraChargeLabel.trim() || 'Packaging & Handling',
             free_delivery_above: Math.max(0, Number(freeDeliveryAbove) || 0),
@@ -687,7 +697,7 @@ export function OwnerDashboardView({
             </div>
             <div className="space-y-1">
               <label className="text-[11px] font-bold uppercase tracking-wider text-[#6B584C]">
-                Delivery Charge (₹)
+                Base Delivery Fee (₹)
               </label>
               <input
                 type="number"
@@ -725,6 +735,74 @@ export function OwnerDashboardView({
                 className="w-full h-10 px-3 rounded-lg border border-[#E3D5BE] tabular-nums"
               />
             </div>
+          </div>
+
+          {/* Distance-based (km-wise) incremental delivery pricing */}
+          <div className="p-3.5 rounded-xl bg-[#FAF6EE] border border-[#E3D5BE] space-y-2.5">
+            <div className="flex items-center justify-between flex-wrap gap-2">
+              <div>
+                <p className="text-[12px] font-bold text-[#2B1B12]">Distance-Wise Delivery Charge (km increment)</p>
+                <p className="text-[11px] text-[#6B584C]">
+                  Charge the Base Fee up to the included km, then add an incremental fee for each extra km. Set ₹0/km for a flat fee.
+                </p>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold uppercase tracking-wider text-[#6B584C]">
+                  Base Distance Included (km)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={50}
+                  step={0.5}
+                  value={deliveryBaseKm}
+                  onChange={(e) => setDeliveryBaseKm(Math.max(0, Number(e.target.value) || 0))}
+                  className="w-full h-10 px-3 rounded-lg border border-[#E3D5BE] bg-white tabular-nums"
+                />
+              </div>
+              <div className="space-y-1">
+                <label className="text-[11px] font-bold uppercase tracking-wider text-[#6B584C]">
+                  Extra Charge per km (₹ / km)
+                </label>
+                <input
+                  type="number"
+                  min={0}
+                  max={500}
+                  step={1}
+                  value={deliveryPerKmCharge}
+                  onChange={(e) => setDeliveryPerKmCharge(Math.max(0, Number(e.target.value) || 0))}
+                  className="w-full h-10 px-3 rounded-lg border border-[#E3D5BE] bg-white tabular-nums"
+                />
+              </div>
+            </div>
+            {deliveryPerKmCharge > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1 text-[11px]">
+                <span className="font-semibold text-[#6B584C] mr-1">Preview:</span>
+                {(() => {
+                  const baseFee = Math.max(0, Number(deliveryCharge) || 0);
+                  const baseKm = Math.max(0, Number(deliveryBaseKm) || 0);
+                  const perKm = Math.max(0, Number(deliveryPerKmCharge) || 0);
+                  const maxKm = Math.min(Math.ceil(Math.max(1, deliveryRadiusKm)), Math.ceil(baseKm) + 5);
+                  const chips: { label: string; fee: number }[] = [];
+                  if (baseKm > 0) chips.push({ label: `0–${baseKm} km`, fee: baseFee });
+                  const startStep = Math.floor(baseKm) + 1;
+                  for (let km = startStep; km <= maxKm; km++) {
+                    const extra = Math.max(0, Math.ceil(km - baseKm));
+                    chips.push({ label: `${km} km`, fee: Math.round((baseFee + extra * perKm) * 100) / 100 });
+                  }
+                  return chips.map((c) => (
+                    <span
+                      key={c.label}
+                      className="px-2 py-0.5 rounded-full bg-white border border-[#E3D5BE] text-[#2B1B12] font-medium tabular-nums"
+                    >
+                      {c.label}: <b className="text-[#6E1414]">₹{c.fee}</b>
+                    </span>
+                  ));
+                })()}
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

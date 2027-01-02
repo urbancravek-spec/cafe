@@ -56,6 +56,14 @@ def _delivery_config(o: Outlet) -> dict:
     except (TypeError, ValueError):
         delivery_charge = 0.0
     try:
+        delivery_base_km = max(0.0, min(100.0, float(ui.get("delivery_base_km", 0))))
+    except (TypeError, ValueError):
+        delivery_base_km = 0.0
+    try:
+        delivery_per_km_charge = max(0.0, min(500.0, float(ui.get("delivery_per_km_charge", 0))))
+    except (TypeError, ValueError):
+        delivery_per_km_charge = 0.0
+    try:
         extra_charge = max(0.0, float(ui.get("extra_charge", 0)))
     except (TypeError, ValueError):
         extra_charge = 0.0
@@ -71,11 +79,27 @@ def _delivery_config(o: Outlet) -> dict:
         "radius_km": radius,
         "require_location": require_loc,
         "delivery_charge": delivery_charge,
+        "delivery_base_km": delivery_base_km,
+        "delivery_per_km_charge": delivery_per_km_charge,
         "extra_charge": extra_charge,
         "extra_charge_label": extra_label,
         "free_delivery_above": free_above,
         "allow_cod": allow_cod,
     }
+
+
+def _compute_delivery_fee(dcfg: dict, subtotal: float, dist_km: float | None) -> float:
+    """Calculate flat or km-wise incremental delivery fee: base up to base_km + per_km * ceil(extra km)."""
+    free_above = float(dcfg.get("free_delivery_above") or 0)
+    if free_above > 0 and subtotal >= free_above:
+        return 0.0
+    base = max(0.0, float(dcfg.get("delivery_charge") or 0))
+    per_km = max(0.0, float(dcfg.get("delivery_per_km_charge") or 0))
+    base_km = max(0.0, float(dcfg.get("delivery_base_km") or 0))
+    if dist_km is not None and per_km > 0:
+        extra_km = max(0, math.ceil(dist_km - base_km))
+        return round(base + extra_km * per_km, 2)
+    return round(base, 2)
 
 
 def _haversine_km(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
@@ -149,6 +173,7 @@ async def place_order(slug: str, p: PublicOrderIn, request: Request, db: Session
         except Exception:
             customer_user_id = None
     table = None
+    dist_km: float | None = None
     if p.table_label:
         raw_lbl = p.table_label.strip()
         num_part = raw_lbl.lstrip("Tt").strip()
@@ -250,8 +275,7 @@ async def place_order(slug: str, p: PublicOrderIn, request: Request, db: Session
     if not table:
         if p.payment_method.upper() == "COD" and not dcfg["allow_cod"]:
             raise HTTPException(422, f"{outlet.name} is not accepting Cash on Delivery right now.")
-        free_above = dcfg["free_delivery_above"]
-        delivery_fee = 0.0 if (free_above > 0 and float(t["subtotal"]) >= free_above) else dcfg["delivery_charge"]
+        delivery_fee = _compute_delivery_fee(dcfg, float(t["subtotal"]), dist_km)
         extra_fee = dcfg["extra_charge"]
     order.subtotal = t["subtotal"]
     order.tax_amount = t["tax_amount"]

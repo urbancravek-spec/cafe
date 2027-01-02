@@ -1,7 +1,15 @@
 import { useEffect, useState } from 'react';
-import { normalizeDishImageUrl } from '../demoData';
+import { DISH_IMAGES_BASE_URL, normalizeDishImageUrl } from '../demoData';
 import { MenuItem, Station } from '../types';
 import { stationMeta } from '../lib/stations';
+
+function optimizeRemoteImageUrl(url: string): string {
+  // Auto-apply fast CDN format/quality/resize transforms for Cloudinary URLs that don't already have them
+  if (url.includes('res.cloudinary.com/') && url.includes('/image/upload/') && !url.includes('/image/upload/f_auto')) {
+    return url.replace('/image/upload/', '/image/upload/f_auto,q_auto,w_480,c_limit/');
+  }
+  return url;
+}
 
 interface DishImageProps {
   item: Pick<MenuItem, 'name' | 'image' | 'imageAlt' | 'category' | 'code'>;
@@ -36,13 +44,14 @@ export function DishImage({
   const showFallback = !imageSrc || errored;
 
   if (!showFallback && imageSrc) {
-    const isRemoteJpg = imageSrc.startsWith('http') && /\.jpg$/i.test(imageSrc);
-    const stem = isRemoteJpg ? imageSrc.replace(/\.jpg$/i, '') : '';
-    const srcSet = isRemoteJpg ? `${stem}-400.jpg 400w, ${imageSrc} 800w` : undefined;
+    const displaySrc = optimizeRemoteImageUrl(imageSrc);
+    const isDemoCatalogJpg = imageSrc.startsWith(DISH_IMAGES_BASE_URL) && /\.jpg$/i.test(imageSrc);
+    const stem = isDemoCatalogJpg ? imageSrc.replace(/\.jpg$/i, '') : '';
+    const srcSet = isDemoCatalogJpg ? `${stem}-400.jpg 400w, ${imageSrc} 800w` : undefined;
     return (
       <div className={`bg-[#F2E9D8] overflow-hidden ${rounded} ${className}`}>
         <img
-          src={imageSrc}
+          src={displaySrc}
           srcSet={srcSet}
           sizes={srcSet ? sizes : undefined}
           width={800}

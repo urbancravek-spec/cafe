@@ -37,39 +37,101 @@ import {
   Upload,
 } from 'lucide-react';
 
-async function dataUrlToJpegFile(dataUrl: string, baseName: string): Promise<File> {
-  const res = await fetch(dataUrl);
-  const blob = await res.blob();
-  const safe = (baseName || 'dish').replace(/[^a-z0-9_-]+/gi, '-').slice(0, 40) || 'dish';
-  return new File([blob], `${safe}.jpg`, { type: 'image/jpeg' });
+interface CompressedImageResult {
+  file: File;
+  dataUrl: string;
+  originalBytes: number;
+  compressedBytes: number;
+  format: 'webp' | 'jpeg';
 }
 
-async function compressImageFile(file: File, maxW = 640, maxH = 480): Promise<string> {
+function formatKb(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+function canvasToBlob(canvas: HTMLCanvasElement, mime: string, quality: number): Promise<Blob | null> {
+  return new Promise((resolve) => canvas.toBlob((b) => resolve(b), mime, quality));
+}
+
+function blobToDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
-    reader.onerror = () => reject(new Error('Could not read image file'));
-    reader.onload = () => {
-      const img = new Image();
-      img.onerror = () => reject(new Error('Invalid image file'));
-      img.onload = () => {
-        const scale = Math.min(1, maxW / img.width, maxH / img.height);
-        const w = Math.max(1, Math.round(img.width * scale));
-        const h = Math.max(1, Math.round(img.height * scale));
-        const canvas = document.createElement('canvas');
-        canvas.width = w;
-        canvas.height = h;
-        const ctx = canvas.getContext('2d');
-        if (!ctx) {
-          resolve(String(reader.result));
-          return;
-        }
-        ctx.drawImage(img, 0, 0, w, h);
-        resolve(canvas.toDataURL('image/jpeg', 0.82));
-      };
-      img.src = String(reader.result);
-    };
-    reader.readAsDataURL(file);
+    reader.onerror = () => reject(new Error('Could not encode compressed image'));
+    reader.onload = () => resolve(String(reader.result));
+    reader.readAsDataURL(blob);
   });
+}
+
+/**
+ * Automatically resize & compress any uploaded dish photo (including large 5-15 MB phone photos)
+ * into a tiny, fast-rendering WebP (fallback JPEG) under ~45 KB for instant menu & mobile loading.
+ */
+async function compressImageFile(
+  file: File,
+  baseName: string,
+  maxW = 600,
+  maxH = 450,
+  targetBytes = 45 * 1024
+): Promise<CompressedImageResult> {
+  const objectUrl = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Invalid or unsupported image file'));
+      el.src = objectUrl;
+    });
+
+    const scale = Math.min(1, maxW / img.width, maxH / img.height);
+    const w = Math.max(1, Math.round(img.width * scale));
+    const h = Math.max(1, Math.round(img.height * scale));
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Image compression unavailable in this browser');
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = 'high';
+    // Fill light background in case a transparent PNG is converted to JPEG
+    ctx.fillStyle = '#FAF6EE';
+    ctx.fillRect(0, 0, w, h);
+    ctx.drawImage(img, 0, 0, w, h);
+
+    // Prefer WebP (40-60% smaller than JPEG at identical sharpness); fall back to JPEG if unsupported
+    let mime: 'image/webp' | 'image/jpeg' = 'image/webp';
+    const probe = await canvasToBlob(canvas, 'image/webp', 0.78);
+    let bestBlob: Blob | null = probe && probe.type === 'image/webp' ? probe : null;
+    if (!bestBlob) {
+      mime = 'image/jpeg';
+      bestBlob = await canvasToBlob(canvas, 'image/jpeg', 0.78);
+    }
+    if (!bestBlob) throw new Error('Could not compress image');
+
+    // Adaptively step down quality if still above targetBytes so menu loads fast on mobile
+    for (const q of [0.66, 0.54, 0.44]) {
+      if (bestBlob.size <= targetBytes) break;
+      const next = await canvasToBlob(canvas, mime, q);
+      if (next && next.size < bestBlob.size) {
+        bestBlob = next;
+      }
+    }
+
+    const format = mime === 'image/webp' ? 'webp' : 'jpeg';
+    const ext = format === 'webp' ? 'webp' : 'jpg';
+    const safe = (baseName || 'dish').replace(/[^a-z0-9_-]+/gi, '-').slice(0, 40) || 'dish';
+    const compressedFile = new File([bestBlob], `${safe}.${ext}`, { type: mime });
+    const dataUrl = await blobToDataUrl(bestBlob);
+    return {
+      file: compressedFile,
+      dataUrl,
+      originalBytes: file.size,
+      compressedBytes: bestBlob.size,
+      format,
+    };
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
 }
 
 interface MenuViewProps {
@@ -920,21 +982,24 @@ export function MenuView({
                           if (!file) return;
                           setUploadingImage(true);
                           try {
-                            // Always compress & convert to JPEG first so AVIF/JFIF/large phone photos work fast and stay tiny
-                            const compressedDataUrl = await compressImageFile(file);
-                            let finalUrl = compressedDataUrl;
+                            // Automatically resize & compress to fast WebP (<= ~45 KB) before upload
+                            const baseName = formName || file.name.replace(/\.[^.]+$/, '');
+                            const compressed = await compressImageFile(file, baseName);
+                            let finalUrl = compressed.dataUrl;
                             if (getSession()?.outlet) {
                               try {
-                                const jpegFile = await dataUrlToJpegFile(compressedDataUrl, formName || file.name.replace(/\.[^.]+$/, ''));
-                                finalUrl = await uploadImage(jpegFile);
+                                finalUrl = await uploadImage(compressed.file);
                               } catch {
                                 // Fall back to the compact compressed data URL so saving still succeeds
-                                finalUrl = compressedDataUrl;
+                                finalUrl = compressed.dataUrl;
                               }
                             }
                             setFormImage(finalUrl);
-                            setFormImageAlt(formName || file.name.replace(/\.[^.]+$/, ''));
-                            onShowToast('Image ready — click Save Item to publish', 'success');
+                            setFormImageAlt(baseName);
+                            onShowToast(
+                              `Compressed ${formatKb(compressed.originalBytes)} → ${formatKb(compressed.compressedBytes)} (${compressed.format.toUpperCase()}) — click Save Item to publish`,
+                              'success'
+                            );
                           } catch (err: any) {
                             onShowToast(err?.message || 'Could not load image file', 'error');
                           } finally {

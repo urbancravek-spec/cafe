@@ -36,6 +36,9 @@ class Settings(BaseSettings):
     wa_phone_number_id: str = ""
     wa_confirm_template: str = "order_confirmation"
     wa_otp_template: str = "login_otp"
+    wa_table_assigned_template: str = ""
+    wa_order_ready_template: str = ""
+    wa_order_rejected_template: str = ""
     wa_template_lang: str = "en"
 
     gemini_api_key: str = ""

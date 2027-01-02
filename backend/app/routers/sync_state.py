@@ -359,6 +359,7 @@ async def put_state(key: str, p: StateIn, ctx: Ctx = Depends(staff), db: Session
                     date_iso=str(r.get("date") or ""),
                     time_val=str(r.get("time") or ""),
                     party_size=int(r["partySize"]) if r.get("partySize") else None,
+                    reservation_id=str(r.get("id") or ""),
                 )
                 await send_push_table_assigned(
                     db,

@@ -92,7 +92,7 @@ async def update_kot_status(
     await hub.emit(ctx.outlet_id, "kds.updated", payload)
     if p.status == "READY" and prev_status != "READY" and o and o.status not in (OrderStatus.CANCELLED, OrderStatus.REJECTED):
         await hub.emit(ctx.outlet_id, "kds.ready", payload)
-        if o.source == "WHATSAPP" and o.customer_phone:
+        if o.customer_phone:
             await send_wa_order_ready(db, o)
         await send_push_order_update(
             db, o,

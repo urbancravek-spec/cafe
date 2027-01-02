@@ -1,5 +1,6 @@
 """Meta WhatsApp Cloud API helpers."""
 import logging
+import time
 
 import httpx
 
@@ -10,6 +11,43 @@ log = logging.getLogger("whatsapp")
 GRAPH = "https://graph.facebook.com/v21.0"
 
 _http_client: httpx.AsyncClient | None = None
+_sent_dedupe: dict[str, float] = {}
+
+
+def _dedupe_claim(key: str, ttl_s: int = 1800) -> bool:
+    """Return True if this notification key has not been sent within ttl_s; otherwise False (duplicate)."""
+    now = time.monotonic()
+    if len(_sent_dedupe) > 1000:
+        expired = [k for k, exp in _sent_dedupe.items() if exp <= now]
+        for k in expired:
+            _sent_dedupe.pop(k, None)
+    if _sent_dedupe.get(key, 0.0) > now:
+        print(f"[WA] duplicate suppressed key={key}", flush=True)
+        return False
+    _sent_dedupe[key] = now + ttl_s
+    return True
+
+
+def _dedupe_release(key: str) -> None:
+    _sent_dedupe.pop(key, None)
+
+
+async def _send_template(phone_number_id: str, to: str, template_name: str, body_params: list[str]) -> bool:
+    name = (template_name or "").strip()
+    if not name:
+        return False
+    return await _post(phone_number_id, {
+        "messaging_product": "whatsapp",
+        "to": to,
+        "type": "template",
+        "template": {
+            "name": name,
+            "language": {"code": settings.wa_template_lang},
+            "components": [
+                {"type": "body", "parameters": [{"type": "text", "text": str(v)} for v in body_params]}
+            ],
+        },
+    })
 
 
 def _get_client() -> httpx.AsyncClient:
@@ -144,21 +182,21 @@ async def send_order_link(outlet: Outlet, to: str):
 
 async def send_wa_confirmation(db, order: Order):
     """Utility template (pre-approved in Meta Business Manager): {{1}}=name {{2}}=order no {{3}}=total."""
-    if not order.customer_phone:
+    if not order.customer_phone or _is_wa_opted_out(db, order.customer_phone):
         return
-    from .identity import find_user_by_phone
-    matched = find_user_by_phone(db, order.customer_phone, include_profile_fallback=True, customer_only_fallback=True)
-    if matched and isinstance(matched.profile_data, dict) and matched.profile_data.get("whatsapp_opt_in") is False:
-        print(f"[WA] confirmation skipped: user opted out phone={order.customer_phone}", flush=True)
+    to = normalize_phone(order.customer_phone)
+    dedupe_key = f"confirm:{order.id}:{to}"
+    if not _dedupe_claim(dedupe_key, ttl_s=1800):
         return
     outlet = db.get(Outlet, order.outlet_id)
-    await _post((outlet.wa_phone_number_id if outlet else "") or settings.wa_phone_number_id, {
-        "messaging_product": "whatsapp", "to": normalize_phone(order.customer_phone), "type": "template",
-        "template": {"name": settings.wa_confirm_template, "language": {"code": settings.wa_template_lang},
-                     "components": [{"type": "body", "parameters": [
-                         {"type": "text", "text": order.customer_name or "Customer"},
-                         {"type": "text", "text": str(order.id)[:8].upper()},
-                         {"type": "text", "text": f"{float(order.total):.2f}"}]}]}})
+    pnid = (outlet.wa_phone_number_id if outlet else "") or settings.wa_phone_number_id
+    ok = await _send_template(pnid, to, settings.wa_confirm_template, [
+        order.customer_name or "Customer",
+        str(order.id)[:8].upper(),
+        f"{float(order.total):.2f}",
+    ])
+    if not ok:
+        _dedupe_release(dedupe_key)
 
 
 _wa_opted_out_tails: set[str] = set()
@@ -184,36 +222,71 @@ def _is_wa_opted_out(db, phone: str) -> bool:
 
 
 async def send_wa_order_rejected(db, order: Order, reason: str = "") -> bool:
-    """Notify a WhatsApp customer inside the 24h session when the cashier rejects their order."""
+    """Notify a customer (WhatsApp or Web) once when the cashier rejects their order."""
     if not order.customer_phone or _is_wa_opted_out(db, order.customer_phone):
+        return False
+    to = normalize_phone(order.customer_phone)
+    dedupe_key = f"rejected:{order.id}:{to}"
+    if not _dedupe_claim(dedupe_key, ttl_s=1800):
         return False
     outlet = db.get(Outlet, order.outlet_id)
     pnid = (outlet.wa_phone_number_id if outlet else "") or settings.wa_phone_number_id
     short_id = str(order.id)[:8].upper()
-    reason_line = f"\nReason: {reason.strip()}" if reason and reason.strip() else ""
-    body = (
-        f"Sorry {order.customer_name or 'there'}, your order *#{short_id}* at "
-        f"*{outlet.name if outlet else 'Urban Crave'}* could not be accepted right now.{reason_line}\n\n"
-        "Please reply *hi* to modify your order or contact the cafe."
-    )
-    return await send_text(pnid, normalize_phone(order.customer_phone), body)
+    cafe_name = outlet.name if outlet else "Urban Crave"
+    clean_reason = reason.strip() if reason and reason.strip() else "Unavailable right now"
+    ok = False
+    if settings.wa_order_rejected_template:
+        ok = await _send_template(pnid, to, settings.wa_order_rejected_template, [
+            order.customer_name or "Customer",
+            short_id,
+            cafe_name,
+            clean_reason,
+        ])
+    if not ok:
+        reason_line = f"\nReason: {reason.strip()}" if reason and reason.strip() else ""
+        body = (
+            f"Sorry {order.customer_name or 'there'}, your order *#{short_id}* at "
+            f"*{cafe_name}* could not be accepted right now.{reason_line}\n\n"
+            "Please reply *hi* to modify your order or contact the cafe."
+        )
+        ok = await send_text(pnid, to, body)
+    if not ok:
+        _dedupe_release(dedupe_key)
+    return ok
 
 
 async def send_wa_order_ready(db, order: Order) -> bool:
-    """Notify a WhatsApp customer inside the 24h session when Kitchen marks their KOT READY."""
+    """Notify a customer (WhatsApp or Web) once when Kitchen marks their KOT READY."""
     if not order.customer_phone or _is_wa_opted_out(db, order.customer_phone):
+        return False
+    to = normalize_phone(order.customer_phone)
+    dedupe_key = f"ready:{order.id}:{to}"
+    if not _dedupe_claim(dedupe_key, ttl_s=1800):
         return False
     outlet = db.get(Outlet, order.outlet_id)
     pnid = (outlet.wa_phone_number_id if outlet else "") or settings.wa_phone_number_id
     short_id = str(order.id)[:8].upper()
+    cafe_name = outlet.name if outlet else "Urban Crave"
     otype = order.order_type.value if hasattr(order.order_type, "value") else str(order.order_type)
     action = "out for delivery soon" if otype == "ONLINE" else "ready for pickup"
-    body = (
-        f"🍽️ *Order Ready! (#{short_id})*\n\n"
-        f"Hi {order.customer_name or 'there'}, your order at *{outlet.name if outlet else 'Urban Crave'}* "
-        f"is freshly prepared and {action}. Enjoy your meal!"
-    )
-    return await send_text(pnid, normalize_phone(order.customer_phone), body)
+    ok = False
+    if settings.wa_order_ready_template:
+        ok = await _send_template(pnid, to, settings.wa_order_ready_template, [
+            order.customer_name or "Customer",
+            short_id,
+            cafe_name,
+            action,
+        ])
+    if not ok:
+        body = (
+            f"🍽️ *Order Ready! (#{short_id})*\n\n"
+            f"Hi {order.customer_name or 'there'}, your order at *{cafe_name}* "
+            f"is freshly prepared and {action}. Enjoy your meal!"
+        )
+        ok = await send_text(pnid, to, body)
+    if not ok:
+        _dedupe_release(dedupe_key)
+    return ok
 
 
 async def send_wa_table_assigned(
@@ -225,25 +298,44 @@ async def send_wa_table_assigned(
     date_iso: str = "",
     time_val: str = "",
     party_size: int | None = None,
+    reservation_id: str = "",
 ) -> bool:
-    """Notify a customer on WhatsApp when POS assigns a table to their reservation."""
+    """Notify a customer once on WhatsApp when POS assigns a table to their reservation."""
     if not phone or _is_wa_opted_out(db, phone):
+        return False
+    to = normalize_phone(phone)
+    dedupe_key = f"table_assigned:{reservation_id or date_iso}:{time_val}:{table_label}:{to}"
+    if not _dedupe_claim(dedupe_key, ttl_s=21600):
         return False
     outlet = db.get(Outlet, outlet_id)
     pnid = (outlet.wa_phone_number_id if outlet else "") or settings.wa_phone_number_id
-    details = []
-    if date_iso:
-        details.append(f"• Date: *{date_iso}*")
-    if time_val:
-        details.append(f"• Time: *{time_val}*")
-    if party_size:
-        details.append(f"• Guests: *{party_size}*")
-    details.append(f"• Assigned Table: *{table_label}*")
-    details_block = "\n".join(details)
-    body = (
-        f"🪑 *Table Assigned at {outlet.name if outlet else 'Urban Crave'}!*\n\n"
-        f"Hi {guest_name or 'there'}, your table is ready for your reservation:\n"
-        f"{details_block}\n\n"
-        "We look forward to hosting you!"
-    )
-    return await send_text(pnid, normalize_phone(phone), body)
+    cafe_name = outlet.name if outlet else "Urban Crave"
+    slot_text = " ".join(p for p in (date_iso, time_val) if p).strip() or "Today"
+    ok = False
+    if settings.wa_table_assigned_template:
+        ok = await _send_template(pnid, to, settings.wa_table_assigned_template, [
+            guest_name or "Guest",
+            cafe_name,
+            table_label,
+            slot_text,
+        ])
+    if not ok:
+        details = []
+        if date_iso:
+            details.append(f"• Date: *{date_iso}*")
+        if time_val:
+            details.append(f"• Time: *{time_val}*")
+        if party_size:
+            details.append(f"• Guests: *{party_size}*")
+        details.append(f"• Assigned Table: *{table_label}*")
+        details_block = "\n".join(details)
+        body = (
+            f"🪑 *Table Assigned at {cafe_name}!*\n\n"
+            f"Hi {guest_name or 'there'}, your table is ready for your reservation:\n"
+            f"{details_block}\n\n"
+            "We look forward to hosting you!"
+        )
+        ok = await send_text(pnid, to, body)
+    if not ok:
+        _dedupe_release(dedupe_key)
+    return ok

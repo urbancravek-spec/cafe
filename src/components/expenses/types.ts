@@ -1,6 +1,6 @@
 export type CostType = 'COGS' | 'OPEX';
 export type BillPaymentMode = 'CASH' | 'UPI' | 'BANK' | 'CREDIT';
-export type BillStatus = 'DRAFT' | 'APPROVED';
+export type BillStatus = 'DRAFT' | 'APPROVED' | 'ARCHIVED';
 
 export interface BillLineItemRecord {
   id?: string;

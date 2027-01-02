@@ -14,7 +14,7 @@ import {
   QUICK_PRESETS,
   RecurringExpenseRecord,
 } from './expenses/types';
-import { Camera, FileText, Plus, RefreshCw, Sparkles, Upload, X } from 'lucide-react';
+import { Archive, Camera, FileText, Plus, RefreshCw, RotateCcw, Sparkles, Trash2, Upload, X } from 'lucide-react';
 import { ThinkingOrb } from './ThinkingOrb';
 
 type Tab = 'ledger' | 'upload' | 'manual';
@@ -32,6 +32,8 @@ export function ExpensesView({
   const [recurring, setRecurring] = useState<RecurringExpenseRecord[]>([]);
   const [reviewBill, setReviewBill] = useState<BillRecord | null>(null);
   const [extracting, setExtracting] = useState(false);
+  const [actionBusyId, setActionBusyId] = useState<string | null>(null);
+  const isOwnerOrAdmin = session?.role === 'OWNER' || session?.role === 'CAFE_ADMIN' || session?.role === 'SUPER_ADMIN';
 
   // Live Camera Modal state (works on Mobile Web, Desktop, and Android APK WebView)
   const [cameraOpen, setCameraOpen] = useState(false);
@@ -282,6 +284,54 @@ export function ExpensesView({
     }
   };
 
+  const handleArchiveBill = async (b: BillRecord) => {
+    if (!window.confirm(`Archive "${b.vendor_name_raw || 'Manual Entry'}" (₹${b.total_amount.toLocaleString('en-IN')})? It will be removed from active totals and can be restored anytime from Archived.`)) {
+      return;
+    }
+    setActionBusyId(b.id);
+    try {
+      await api(`/expenses/${b.id}/archive`, { method: 'POST' });
+      onShowToast('Expense archived & totals updated', 'info');
+      if (reviewBill?.id === b.id) setReviewBill(null);
+      loadAll();
+    } catch (e) {
+      onShowToast((e as Error).message, 'error');
+    } finally {
+      setActionBusyId(null);
+    }
+  };
+
+  const handleRestoreBill = async (b: BillRecord) => {
+    setActionBusyId(b.id);
+    try {
+      await api(`/expenses/${b.id}/restore`, { method: 'POST' });
+      onShowToast('Expense restored to active ledger', 'success');
+      if (reviewBill?.id === b.id) setReviewBill(null);
+      loadAll();
+    } catch (e) {
+      onShowToast((e as Error).message, 'error');
+    } finally {
+      setActionBusyId(null);
+    }
+  };
+
+  const handleDeleteBill = async (b: BillRecord) => {
+    if (!window.confirm(`Permanently delete "${b.vendor_name_raw || 'Manual Entry'}" (₹${b.total_amount.toLocaleString('en-IN')})? This cannot be undone.`)) {
+      return;
+    }
+    setActionBusyId(b.id);
+    try {
+      await api(`/expenses/${b.id}`, { method: 'DELETE' });
+      onShowToast('Expense permanently deleted', 'info');
+      if (reviewBill?.id === b.id) setReviewBill(null);
+      loadAll();
+    } catch (e) {
+      onShowToast((e as Error).message, 'error');
+    } finally {
+      setActionBusyId(null);
+    }
+  };
+
   const generateRecurring = async () => {
     const res = await api<{ generated: number }>('/expenses/recurring/generate', { method: 'POST' });
     onShowToast(`Generated ${res.generated} due draft bill(s)`, 'info');
@@ -519,9 +569,10 @@ export function ExpensesView({
               {ALL_EXPENSE_CATEGORIES.map((c) => <option key={c} value={c}>{c}</option>)}
             </select>
             <select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value as '' | BillStatus)} className="h-9 px-2 border border-[#DEDFD8] rounded bg-white">
-              <option value="">All Status</option>
+              <option value="">All Active</option>
               <option value="DRAFT">Draft (Needs Review)</option>
               <option value="APPROVED">Approved</option>
+              <option value="ARCHIVED">Archived</option>
             </select>
           </div>
 
@@ -559,16 +610,59 @@ export function ExpensesView({
                       <td className="p-3">{b.category}</td>
                       <td className="p-3">{b.payment_mode}</td>
                       <td className="p-3">
-                        <span className={`px-2 py-0.5 rounded text-[11px] font-semibold ${b.status === 'APPROVED' ? 'bg-[#EAF5EE] text-[#256044]' : 'bg-[#FFF2D1] text-[#825400]'}`}>
+                        <span
+                          className={`px-2 py-0.5 rounded text-[11px] font-semibold ${
+                            b.status === 'APPROVED'
+                              ? 'bg-[#EAF5EE] text-[#256044]'
+                              : b.status === 'ARCHIVED'
+                              ? 'bg-[#ECEBE6] text-[#63635D]'
+                              : 'bg-[#FFF2D1] text-[#825400]'
+                          }`}
+                        >
                           {b.status}
                         </span>
                       </td>
                       <td className="p-3 text-right font-bold tabular-nums">₹{b.total_amount.toLocaleString('en-IN')}</td>
                       <td className="p-3 text-right">
-                        <button onClick={() => setReviewBill(b)} className="text-[#3D580B] font-semibold inline-flex items-center gap-1 hover:underline">
-                          <FileText className="w-3.5 h-3.5" />
-                          {b.status === 'DRAFT' ? 'Review' : 'View'}
-                        </button>
+                        <div className="inline-flex items-center justify-end gap-2">
+                          <button onClick={() => setReviewBill(b)} className="text-[#3D580B] font-semibold inline-flex items-center gap-1 hover:underline cursor-pointer">
+                            <FileText className="w-3.5 h-3.5" />
+                            {b.status === 'DRAFT' ? 'Review' : 'View'}
+                          </button>
+                          {b.status === 'APPROVED' && isOwnerOrAdmin && (
+                            <button
+                              type="button"
+                              disabled={actionBusyId === b.id}
+                              onClick={() => handleArchiveBill(b)}
+                              title="Archive expense"
+                              className="p-1.5 rounded text-[#825400] hover:bg-[#FFF2D1] disabled:opacity-40 cursor-pointer"
+                            >
+                              <Archive className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {b.status === 'ARCHIVED' && isOwnerOrAdmin && (
+                            <button
+                              type="button"
+                              disabled={actionBusyId === b.id}
+                              onClick={() => handleRestoreBill(b)}
+                              title="Restore expense"
+                              className="p-1.5 rounded text-[#256044] hover:bg-[#EAF5EE] disabled:opacity-40 cursor-pointer"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                          {(b.status === 'DRAFT' || isOwnerOrAdmin) && (
+                            <button
+                              type="button"
+                              disabled={actionBusyId === b.id}
+                              onClick={() => handleDeleteBill(b)}
+                              title={b.status === 'DRAFT' ? 'Delete draft' : 'Delete permanently'}
+                              className="p-1.5 rounded text-[#AD3030] hover:bg-[#FDECEC] disabled:opacity-40 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   ))
@@ -630,7 +724,11 @@ export function ExpensesView({
         <BillReviewModal
           bill={reviewBill}
           masterItems={masterItems}
+          canManageArchive={isOwnerOrAdmin}
           onMasterItemCreated={(m) => setMasterItems((prev) => [...prev, m])}
+          onArchive={handleArchiveBill}
+          onRestore={handleRestoreBill}
+          onDelete={handleDeleteBill}
           onClose={() => setReviewBill(null)}
           onConfirmed={(approved) => {
             setReviewBill(null);

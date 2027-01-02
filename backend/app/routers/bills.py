@@ -268,7 +268,7 @@ class ConfirmBillIn(BaseModel):
     line_items: list[ConfirmLineIn] = []
 
 
-def _apply_cogs_stock(db: Session, outlet_id: uuid.UUID, line_items: list[ConfirmLineIn]):
+def _adjust_cogs_stock(db: Session, outlet_id: uuid.UUID, line_items, direction: int = 1):
     for li in line_items:
         if not li.master_item_id:
             continue
@@ -276,9 +276,13 @@ def _apply_cogs_stock(db: Session, outlet_id: uuid.UUID, line_items: list[Confir
         if not mi or mi.outlet_id != outlet_id:
             continue
         base_units = float(li.quantity) * float(li.unit_multiplier)
-        mi.current_stock_qty = float(mi.current_stock_qty) + base_units
-        if base_units > 0 and li.line_total > 0:
+        mi.current_stock_qty = max(0.0, float(mi.current_stock_qty) + direction * base_units)
+        if direction > 0 and base_units > 0 and float(li.line_total) > 0:
             mi.latest_unit_cost = round(float(li.line_total) / base_units, 4)
+
+
+def _apply_cogs_stock(db: Session, outlet_id: uuid.UUID, line_items: list[ConfirmLineIn]):
+    _adjust_cogs_stock(db, outlet_id, line_items, direction=1)
 
 
 @router.post("/{bill_id}/confirm")
@@ -405,7 +409,69 @@ def list_bills(
         q = q.where(Bill.category == category)
     if status:
         q = q.where(Bill.status == status)
+    else:
+        q = q.where(Bill.status != BillStatus.ARCHIVED)
     return [_serialize_bill(b) for b in db.scalars(q.order_by(Bill.bill_date.desc(), Bill.created_at.desc()).limit(200))]
+
+
+@router.post("/{bill_id}/archive")
+def archive_bill(bill_id: uuid.UUID, ctx: Ctx = Depends(owner_only), db: Session = Depends(get_db)):
+    """Soft-archive a bill: excludes it from Ledger/KPIs and reverses COGS stock if it was approved."""
+    bill = db.scalar(select(Bill).options(selectinload(Bill.line_items)).where(
+        Bill.id == bill_id, Bill.outlet_id == ctx.outlet_id
+    ))
+    if not bill:
+        raise HTTPException(404, "Bill not found")
+    if bill.status == BillStatus.ARCHIVED:
+        return _serialize_bill(bill)
+    was_approved = bill.status == BillStatus.APPROVED
+    bill.status = BillStatus.ARCHIVED
+    if was_approved and bill.cost_type == CostType.COGS and bill.line_items:
+        _adjust_cogs_stock(db, ctx.outlet_id, bill.line_items, direction=-1)
+    db.commit()
+    return _serialize_bill(bill)
+
+
+@router.post("/{bill_id}/restore")
+def restore_bill(bill_id: uuid.UUID, ctx: Ctx = Depends(owner_only), db: Session = Depends(get_db)):
+    """Restore an archived bill back to Approved (or Draft if amount is 0) and re-apply COGS stock."""
+    bill = db.scalar(select(Bill).options(selectinload(Bill.line_items)).where(
+        Bill.id == bill_id, Bill.outlet_id == ctx.outlet_id
+    ))
+    if not bill:
+        raise HTTPException(404, "Bill not found")
+    if bill.status != BillStatus.ARCHIVED:
+        return _serialize_bill(bill)
+    target = BillStatus.APPROVED if float(bill.total_amount or 0) > 0 else BillStatus.DRAFT
+    bill.status = target
+    if target == BillStatus.APPROVED and bill.cost_type == CostType.COGS and bill.line_items:
+        _adjust_cogs_stock(db, ctx.outlet_id, bill.line_items, direction=1)
+    db.commit()
+    return _serialize_bill(bill)
+
+
+@router.delete("/{bill_id}")
+def delete_bill(bill_id: uuid.UUID, ctx: Ctx = Depends(staff), db: Session = Depends(get_db)):
+    """Permanently delete a bill. Cashiers can delete DRAFT scans; Owners/Admins can delete any bill."""
+    bill = db.scalar(select(Bill).options(selectinload(Bill.line_items)).where(
+        Bill.id == bill_id, Bill.outlet_id == ctx.outlet_id
+    ))
+    if not bill:
+        raise HTTPException(404, "Bill not found")
+    if bill.status != BillStatus.DRAFT and ctx.user.role not in (Role.OWNER, Role.CAFE_ADMIN, Role.SUPER_ADMIN):
+        raise HTTPException(403, "Only Cafe Owner / Admin can delete approved or archived expenses")
+    if bill.status == BillStatus.APPROVED and bill.cost_type == CostType.COGS and bill.line_items:
+        _adjust_cogs_stock(db, ctx.outlet_id, bill.line_items, direction=-1)
+    obj_key = bill.object_key
+    provider = bill.storage_provider
+    db.delete(bill)
+    db.commit()
+    if obj_key and provider in ("cloudinary", "r2", "local"):
+        try:
+            get_storage().delete_file(obj_key)
+        except Exception:
+            pass
+    return {"ok": True, "deleted_id": str(bill_id)}
 
 
 class RecurringIn(BaseModel):

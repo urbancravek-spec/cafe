@@ -295,6 +295,7 @@ class BillPaymentMode(str, enum.Enum):
 class BillStatus(str, enum.Enum):
     DRAFT = "DRAFT"
     APPROVED = "APPROVED"
+    ARCHIVED = "ARCHIVED"
 
 
 class BillSource(str, enum.Enum):

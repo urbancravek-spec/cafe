@@ -26,6 +26,7 @@ def ensure_columns() -> None:
         if engine.dialect.name == "postgresql":
             for val in ("CUSTOMER", "CAFE_ADMIN"):
                 conn.execute(text(f"ALTER TYPE role ADD VALUE IF NOT EXISTS '{val}'"))
+            conn.execute(text("ALTER TYPE billstatus ADD VALUE IF NOT EXISTS 'ARCHIVED'"))
         for name, ddl in wanted:
             if name not in cols:
                 conn.execute(text(f"ALTER TABLE users ADD COLUMN {name} {ddl}"))

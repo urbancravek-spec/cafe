@@ -1,7 +1,16 @@
 import { useEffect, useState } from 'react';
 import { RestaurantSettings, Operator } from '../types';
 import { Esc } from '../lib/escpos';
-import { getPairedPrinter, pairPrinter, printBytes } from '../lib/printer';
+import {
+  BluetoothDeviceInfo,
+  clearPairedPrinter,
+  getPairedPrinter,
+  isNativeAndroidPrinter,
+  listAndroidBluetoothPrinters,
+  pairPrinter,
+  printBytes,
+  selectAndroidBluetoothPrinter,
+} from '../lib/printer';
 import { 
   Building2, 
   Percent, 
@@ -55,6 +64,9 @@ export function SettingsView({
   }, [settings.upiId]);
   const [paperWidth, setPaperWidth] = useState<58 | 80>(settings.paperWidth ?? 80);
   const [printerName, setPrinterName] = useState(getPairedPrinter()?.name || '');
+  const [btModalOpen, setBtModalOpen] = useState(false);
+  const [btDevices, setBtDevices] = useState<BluetoothDeviceInfo[]>([]);
+  const [btLoading, setBtLoading] = useState(false);
   const [kdsWarnMinutes, setKdsWarnMinutes] = useState(String(settings.kdsWarnMinutes ?? 8));
   const [kdsLateMinutes, setKdsLateMinutes] = useState(String(settings.kdsLateMinutes ?? 15));
   const [kdsError, setKdsError] = useState('');
@@ -410,19 +422,31 @@ export function SettingsView({
               </select>
             </div>
 
-            <div className="flex items-end gap-2">
+            <div className="flex flex-wrap items-end gap-2">
               <button
                 type="button"
                 onClick={async () => {
                   try {
+                    if (isNativeAndroidPrinter()) {
+                      setBtModalOpen(true);
+                      setBtLoading(true);
+                      try {
+                        const devs = await listAndroidBluetoothPrinters();
+                        setBtDevices(devs);
+                      } finally {
+                        setBtLoading(false);
+                      }
+                      return;
+                    }
                     const n = await pairPrinter();
                     setPrinterName(n);
                     onShowToast(`Paired: ${n}`, 'success');
                   } catch (e) {
+                    setBtModalOpen(false);
                     onShowToast((e as Error).message, 'error');
                   }
                 }}
-                className="h-[40px] px-3 rounded border border-[#E3D5BE] bg-[#FAF6EE] text-[13px] font-medium hover:bg-[#EAE8E1]"
+                className="h-[40px] px-3 rounded border border-[#E3D5BE] bg-[#FAF6EE] text-[13px] font-medium hover:bg-[#EAE8E1] cursor-pointer"
               >
                 {printerName ? `Printer: ${printerName}` : 'Pair Thermal Printer'}
               </button>
@@ -436,10 +460,23 @@ export function SettingsView({
                     onShowToast((e as Error).message, 'error');
                   }
                 }}
-                className="h-[40px] px-3 rounded bg-[#6E1414] text-white text-[13px] font-medium hover:bg-[#550E0E]"
+                className="h-[40px] px-3 rounded bg-[#6E1414] text-white text-[13px] font-medium hover:bg-[#550E0E] cursor-pointer"
               >
                 Test Print
               </button>
+              {printerName && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    clearPairedPrinter();
+                    setPrinterName('');
+                    onShowToast('Thermal printer unpaired', 'info');
+                  }}
+                  className="h-[40px] px-3 rounded border border-[#AD3030]/30 bg-[#FDECEC] text-[#AD3030] text-[12px] font-medium hover:bg-[#fad7d7] cursor-pointer"
+                >
+                  Unpair
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -754,6 +791,84 @@ export function SettingsView({
                 className="h-[40px] px-5 rounded bg-[#6E1414] text-white text-[14px] font-semibold hover:bg-[#550E0E]"
               >
                 Save operator
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Android Bluetooth Printer Picker Modal */}
+      {btModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-xl border border-[#E3D5BE] w-full max-w-md shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#E3D5BE] flex items-center justify-between">
+              <div>
+                <h3 className="text-[16px] font-bold text-[#2B1B12]">Select Bluetooth Thermal Printer</h3>
+                <p className="text-[12px] text-[#6B584C] mt-0.5">
+                  Pair your EZO / ESC-POS printer in Android Bluetooth settings first, then tap it below.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setBtModalOpen(false)}
+                className="px-2 py-1 text-[#6B584C] hover:text-[#2B1B12] text-[14px] font-bold cursor-pointer"
+              >
+                ✕
+              </button>
+            </div>
+            <div className="p-4 max-h-72 overflow-y-auto divide-y divide-[#E3D5BE]">
+              {btLoading ? (
+                <p className="py-6 text-center text-[13px] text-[#6B584C]">Loading paired Bluetooth devices…</p>
+              ) : btDevices.length === 0 ? (
+                <p className="py-6 text-center text-[13px] text-[#6B584C]">
+                  No paired Bluetooth devices found. Turn on your EZO printer, pair it in Android Bluetooth Settings (PIN 0000 or 1234), then tap Refresh.
+                </p>
+              ) : (
+                btDevices.map((dev) => (
+                  <button
+                    key={dev.address}
+                    type="button"
+                    onClick={() => {
+                      selectAndroidBluetoothPrinter(dev);
+                      setPrinterName(dev.name);
+                      setBtModalOpen(false);
+                      onShowToast(`Connected: ${dev.name} — auto-print enabled for Bills & KOTs`, 'success');
+                    }}
+                    className="w-full py-3 px-2 text-left hover:bg-[#FAF6EE] flex items-center justify-between gap-2 cursor-pointer"
+                  >
+                    <div>
+                      <div className="text-[14px] font-semibold text-[#2B1B12]">{dev.name}</div>
+                      <div className="text-[11px] text-[#6B584C] font-mono">{dev.address}</div>
+                    </div>
+                    {printerName === dev.name && <Check className="w-4 h-4 text-[#256044]" />}
+                  </button>
+                ))
+              )}
+            </div>
+            <div className="px-5 py-3 border-t border-[#E3D5BE] bg-[#FAF6EE] flex items-center justify-between">
+              <button
+                type="button"
+                disabled={btLoading}
+                onClick={async () => {
+                  setBtLoading(true);
+                  try {
+                    setBtDevices(await listAndroidBluetoothPrinters());
+                  } catch (e) {
+                    onShowToast((e as Error).message, 'error');
+                  } finally {
+                    setBtLoading(false);
+                  }
+                }}
+                className="h-9 px-3 rounded border border-[#E3D5BE] bg-white text-[13px] font-medium hover:bg-[#F2EFE8] cursor-pointer"
+              >
+                Refresh List
+              </button>
+              <button
+                type="button"
+                onClick={() => setBtModalOpen(false)}
+                className="h-9 px-4 rounded bg-[#2B1B12] text-white text-[13px] font-medium cursor-pointer"
+              >
+                Close
               </button>
             </div>
           </div>

@@ -8,12 +8,16 @@ import {
   CostType,
   MasterItemRecord,
 } from './types';
-import { AlertTriangle, CheckCircle2, Plus, Trash2, X, ZoomIn, ZoomOut } from 'lucide-react';
+import { AlertTriangle, Archive, CheckCircle2, Plus, RotateCcw, Trash2, X, ZoomIn, ZoomOut } from 'lucide-react';
 
 interface Props {
   bill: BillRecord;
   masterItems: MasterItemRecord[];
+  canManageArchive?: boolean;
   onMasterItemCreated: (item: MasterItemRecord) => void;
+  onArchive?: (bill: BillRecord) => void;
+  onRestore?: (bill: BillRecord) => void;
+  onDelete?: (bill: BillRecord) => void;
   onClose: () => void;
   onConfirmed: (approved: BillRecord) => void;
   onShowToast: (msg: string, type?: 'success' | 'warning' | 'error' | 'info') => void;
@@ -22,7 +26,11 @@ interface Props {
 export function BillReviewModal({
   bill,
   masterItems,
+  canManageArchive = false,
   onMasterItemCreated,
+  onArchive,
+  onRestore,
+  onDelete,
   onClose,
   onConfirmed,
   onShowToast,
@@ -400,20 +408,53 @@ export function BillReviewModal({
           </div>
         )}
 
-        <div className="px-5 py-3 border-t border-[#DEDFD8] bg-[#F7F6F3] flex items-center justify-end gap-3">
-          <button onClick={onClose} className="h-10 px-4 rounded-md border border-[#DEDFD8] bg-white text-[13px] font-medium">Cancel</button>
-          <button
-            disabled={busy || bill.status === 'APPROVED'}
-            onClick={confirm}
-            className="h-10 px-5 rounded-md bg-[#3D580B] text-white text-[13px] font-semibold flex items-center gap-2 disabled:opacity-40 cursor-pointer"
-          >
-            <CheckCircle2 className="w-4 h-4" />
-            {busy
-              ? 'Saving…'
-              : bill.status === 'APPROVED'
-              ? 'Already Saved'
-              : `Save Bill · ₹${Number(totalAmount || 0).toFixed(2)}`}
-          </button>
+        <div className="px-5 py-3 border-t border-[#DEDFD8] bg-[#F7F6F3] flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            {bill.status === 'APPROVED' && canManageArchive && onArchive && (
+              <button
+                type="button"
+                onClick={() => onArchive(bill)}
+                className="h-10 px-3.5 rounded-md border border-[#825400]/30 bg-[#FFF2D1] text-[#825400] text-[13px] font-semibold inline-flex items-center gap-1.5 hover:bg-[#fae7b6] cursor-pointer"
+              >
+                <Archive className="w-4 h-4" /> Archive
+              </button>
+            )}
+            {bill.status === 'ARCHIVED' && canManageArchive && onRestore && (
+              <button
+                type="button"
+                onClick={() => onRestore(bill)}
+                className="h-10 px-3.5 rounded-md border border-[#256044]/30 bg-[#EAF5EE] text-[#256044] text-[13px] font-semibold inline-flex items-center gap-1.5 hover:bg-[#d8ecdf] cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4" /> Restore
+              </button>
+            )}
+            {(bill.status === 'DRAFT' || canManageArchive) && onDelete && (
+              <button
+                type="button"
+                onClick={() => onDelete(bill)}
+                className="h-10 px-3.5 rounded-md border border-[#AD3030]/30 bg-[#FDECEC] text-[#AD3030] text-[13px] font-semibold inline-flex items-center gap-1.5 hover:bg-[#fad7d7] cursor-pointer"
+              >
+                <Trash2 className="w-4 h-4" /> Delete
+              </button>
+            )}
+          </div>
+          <div className="flex items-center gap-3 ml-auto">
+            <button onClick={onClose} className="h-10 px-4 rounded-md border border-[#DEDFD8] bg-white text-[13px] font-medium cursor-pointer">Cancel</button>
+            <button
+              disabled={busy || bill.status === 'APPROVED' || bill.status === 'ARCHIVED'}
+              onClick={confirm}
+              className="h-10 px-5 rounded-md bg-[#3D580B] text-white text-[13px] font-semibold flex items-center gap-2 disabled:opacity-40 cursor-pointer"
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              {busy
+                ? 'Saving…'
+                : bill.status === 'APPROVED'
+                ? 'Already Saved'
+                : bill.status === 'ARCHIVED'
+                ? 'Archived'
+                : `Save Bill · ₹${Number(totalAmount || 0).toFixed(2)}`}
+            </button>
+          </div>
         </div>
       </div>
     </div>

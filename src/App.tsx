@@ -59,7 +59,7 @@ import {
   getEffectiveRole,
   isNavAllowed,
 } from './lib/roles';
-import { buildKot } from './lib/escpos';
+import { buildBill, buildKot } from './lib/escpos';
 import { isPrinterReady, printBytes } from './lib/printer';
 import { initNativePushNotifications } from './lib/pushNotifications';
 
@@ -567,6 +567,9 @@ export function App() {
     }
 
     if (!opts?.isPayLater) {
+      if (isPrinterReady()) {
+        printBytes(buildBill(closedOrder, settings, Boolean(settings.upiId))).catch(() => undefined);
+      }
       showToast(
         order.type === 'dine_in' && order.tableNumber !== null
           ? `Order ${order.orderNumber} closed. Table set to Needs cleaning.`

@@ -74,6 +74,7 @@ async def extract_bill_with_vision(content: bytes, mime_type: str) -> dict:
     b64 = base64.b64encode(content).decode("ascii")
 
     if settings.gemini_api_key:
+        api_key = settings.gemini_api_key.strip()
         body = {
             "systemInstruction": {"parts": [{"text": SYSTEM_PROMPT}]},
             "contents": [{
@@ -82,24 +83,36 @@ async def extract_bill_with_vision(content: bytes, mime_type: str) -> dict:
                     {"inlineData": {"mimeType": mime_type, "data": b64}},
                 ]
             }],
-            "generationConfig": {"responseMimeType": "application/json", "temperature": 0.1},
+            "generationConfig": {
+                "responseMimeType": "application/json",
+                "temperature": 0.1,
+                "thinkingConfig": {"thinkingBudget": 0},
+            },
         }
-        last_err = ""
-        for model in ("gemini-2.5-flash", "gemini-2.0-flash"):
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={settings.gemini_api_key.strip()}"
+        errors: list[str] = []
+        for model in ("gemini-2.5-flash", "gemini-2.5-flash-lite"):
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
             try:
                 async with httpx.AsyncClient(timeout=45) as c:
-                    r = await c.post(url, json=body)
-                    r.raise_for_status()
+                    r = await c.post(url, headers={"x-goog-api-key": api_key}, json=body)
+                    if r.status_code >= 400:
+                        detail = ""
+                        try:
+                            detail = r.json().get("error", {}).get("message", "")
+                        except Exception:
+                            detail = r.text[:160]
+                        raise RuntimeError(f"{model} HTTP {r.status_code}: {detail or r.reason_phrase}")
                     text = r.json()["candidates"][0]["content"]["parts"][0]["text"]
                     parsed = json.loads(_strip_fences(text))
                     print(f"[OCR] {model} ok vendor={parsed.get('vendor_name')!r} items={len(parsed.get('line_items') or [])} total={parsed.get('total_amount')}", flush=True)
                     return parsed | {"ocr_error": ""}
             except Exception as exc:
-                last_err = str(exc)
-                print(f"[OCR] {model} failed: {exc}", flush=True)
-                log.warning("Gemini OCR (%s) failed: %s", model, exc)
-        return _empty_payload(f"Could not auto-read bill ({last_err[:120]}). Please enter details manually.")
+                err_msg = str(exc)
+                errors.append(err_msg)
+                print(f"[OCR] {model} failed: {err_msg}", flush=True)
+                log.warning("Gemini OCR (%s) failed: %s", model, err_msg)
+        summary = errors[0] if errors else "Unknown OCR error"
+        return _empty_payload(f"Could not auto-read bill ({summary[:160]}). Please enter details manually.")
 
     if settings.openai_api_key and mime_type.startswith("image/"):
         body = {
